@@ -215,6 +215,14 @@ function providerSettings(mapping: Json, runtime: string, provider: string): { s
   return { settings }
 }
 
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
 /**
  * Descompone el modelo final de un stage (MEF-ADR-0058 decisiones 2 y 6): `direct` si no es
  * `proveedor/modelo`, `provider` con la ruta absoluta de la configuracion del proveedor si esta
@@ -240,13 +248,7 @@ export function resolveProviderModel(request: ProviderModelRequest): ProviderMod
   else if (!isAbsolute(raw)) {
     return unresolvable(`proveedor '${provider}': la ruta '${raw}' no es absoluta ni empieza con '~/'`)
   }
-  let exists = false
-  try {
-    exists = statSync(path).isFile()
-  } catch {
-    exists = false
-  }
-  if (!exists) return unresolvable(`proveedor '${provider}': el archivo de configuracion '${path}' no existe`)
+  if (!isFile(path)) return unresolvable(`proveedor '${provider}': el archivo de configuracion '${path}' no existe o no es un archivo`)
   return { kind: 'provider', provider, model: native, providerConfig: path }
 }
 

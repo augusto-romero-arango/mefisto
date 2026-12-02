@@ -228,8 +228,9 @@ test('validateModelsMapping: los motivos, en orden', () => {
 
 describe('proveedor/modelo', () => {
   let settings = ''
+  let serial = 0
   const home = () => join(work, 'home')
-  const providers = (body: string): string => file(`prov-${body.length}-${Math.random()}.json`, `{"alpha":{"providers":${body}}}`)
+  const providers = (body: string): string => file(`prov-${++serial}.json`, `{"alpha":{"providers":${body}}}`)
   const resolve = (model: string, mappingFile: string) =>
     resolveProviderModel({ runtime: 'alpha', model, mappingFile, home: home() })
 
@@ -290,7 +291,7 @@ describe('proveedor/modelo', () => {
     for (const name of ['sin', 'vacio', 'num']) assert.match(reason(`${name}/m`), /mal formado/)
     assert.match(reason('rel/m'), /no es absoluta ni empieza con '~\/'/)
     assert.match(reason('falta/m'), /no existe/)
-    assert.match(reason('dir/m'), /no existe/)
+    assert.match(reason('dir/m'), /no es un archivo/)
     assert.match(reason('rel/'), /no indica el modelo/)
     assert.deepEqual(resolve('otro/org/m', map), {
       kind: 'unresolvable',

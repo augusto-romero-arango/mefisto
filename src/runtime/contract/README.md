@@ -152,7 +152,7 @@ desde `MEFISTO_RUNTIME_LIB_DIR` (por defecto, `lib/`) y usa lo que exporta:
 | `defaultEffort(nivel, env)` | no | Valor nativo del nivel (vacio = heredar); `null` si no lo acepta |
 
 `buildCmd` recibe `{agent, cwd, promptFile, model, systemFile,
-resumeSessionId, effort, providerConfig?, workDir, env}`. `model`,
+resumeSessionId, effort, providerConfig, workDir, env}`. `model`,
 `resumeSessionId`, `effort` y `providerConfig` son opacos para el runner y
 llegan vacios cuando no se pidieron: vacio significa heredar y no agrega nada
 al argv ni al entorno. `workDir` es el

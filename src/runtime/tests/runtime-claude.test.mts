@@ -104,13 +104,21 @@ describe('buildCmd', () => {
     assert.equal(built.env, undefined)
   })
 
-  test('providerConfig emite --settings junto a --model; vacio u omitido no cambia el argv', () => {
+  test('providerConfig emite --settings junto a --model', () => {
     const given = command({ model: 'Qwen3.8-27B-8bit', providerConfig: '/ruta/settings.json' })
     assert.equal(hasPair(given.argv, '--settings', '/ruta/settings.json'), true)
     assert.equal(hasPair(given.argv, '--model', 'Qwen3.8-27B-8bit'), true)
-    const plain = command({ model: 'sonnet' })
-    assert.equal(plain.argv.includes('--settings'), false)
-    assert.deepEqual(command({ model: 'sonnet', providerConfig: '' }).argv, plain.argv)
+  })
+
+  test('sin providerConfig el argv es el de siempre', () => {
+    assert.deepEqual(command({ model: 'sonnet' }).argv, [
+      'claude', '-p',
+      '--agent', 'writer',
+      '--permission-mode', 'bypassPermissions',
+      '--output-format', 'stream-json',
+      '--verbose',
+      '--model', 'sonnet',
+    ])
   })
 
   test('modelo y system file vacios no agregan sus flags', () => {
@@ -418,6 +426,8 @@ describe('runner real contra el CLI simulado', () => {
       ['--runtime', 'claude', '--agent', 'test-agent', '--cwd', workdir, '--prompt-file', promptFile, '--event-log', files.eventLog, '--raw-log', files.rawLog, ...extraArgs],
       {
         PATH: stubPath,
+        // Aisla el caso del effort que hereda la sesion que corre los tests.
+        CLAUDE_CODE_EFFORT_LEVEL: '',
         MEFISTO_CLAUDE_STUB_ARGS_FILE: files.argsFile,
         MEFISTO_CLAUDE_STUB_STDIN_FILE: files.stdinDump,
         MEFISTO_CLAUDE_STUB_EFFORT_FILE: files.effortFile,
@@ -441,6 +451,7 @@ describe('runner real contra el CLI simulado', () => {
     assert.equal(readFileSync(run.files.rawLog, 'utf8'), readFileSync(fixture('success.jsonl'), 'utf8'))
     assert.equal(hasPair(run.args, '--agent', 'test-agent'), true)
     assert.equal(run.args.includes('--model'), false)
+    assert.equal(run.args.includes('--settings'), false)
     assert.equal(readFileSync(run.files.effortFile, 'utf8'), '')
     assert.equal(run.events[0]?.type, 'run.started')
     assert.equal(run.events[0]?.runtime, 'claude')
@@ -486,6 +497,16 @@ describe('runner real contra el CLI simulado', () => {
     assert.equal(hasPair(run.args, '--resume', 'sess-1'), true)
     assert.equal(hasPair(run.args, '--append-system-prompt-file', system), true)
     assert.equal(run.events[0]?.model, 'claude-opus-5[1m]')
+  })
+
+  test('--provider-config llega al CLI como --settings, junto a --model', async () => {
+    const run = await scenario({ MEFISTO_CLAUDE_STUB_FIXTURE: fixture('success.jsonl') }, [
+      '--model', 'Qwen3.8-27B-8bit',
+      '--provider-config', '/ruta/omlx.json',
+    ])
+    assert.deepEqual(outcome(run), [0, 'success', null])
+    assert.equal(hasPair(run.args, '--settings', '/ruta/omlx.json'), true)
+    assert.equal(hasPair(run.args, '--model', 'Qwen3.8-27B-8bit'), true)
   })
 
   test('--effort llega al CLI por entorno y queda en run.started', async () => {

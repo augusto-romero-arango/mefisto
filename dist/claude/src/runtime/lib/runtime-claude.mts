@@ -65,7 +65,7 @@ export function buildCmd(input: BuildCommandInput): RuntimeCommand {
     '--verbose',
   ]
   if (input.model.length > 0) argv.push('--model', input.model)
-  if ((input.providerConfig ?? '').length > 0) argv.push('--settings', input.providerConfig as string)
+  if (input.providerConfig.length > 0) argv.push('--settings', input.providerConfig)
   if (input.resumeSessionId.length > 0) argv.push('--resume', input.resumeSessionId)
   if (input.systemFile.length > 0) argv.push('--append-system-prompt-file', input.systemFile)
   // El agente carga el plugin de la release que corre el pipeline, no la instalada (MEF-ADR-0053).
