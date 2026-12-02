@@ -81,15 +81,15 @@ export function buildCmd(input: BuildCommandInput): RuntimeCommand {
 const PROBE_PROMPT = 'Responde solo: ok\n'
 
 /**
- * Sonda de proveedor (MEF-ADR-0058): `claude -p` sin `--agent` y sin herramientas, con el mismo
- * modelo, `--settings` y effort del stage. El prompt viaja por un archivo del directorio temporal
+ * Sonda de proveedor (MEF-ADR-0058): `claude -p` sin `--agent`, sin herramientas y sin guardar
+ * sesion, con el mismo modelo, `--settings` y effort del stage. El prompt viaja por un archivo del directorio temporal
  * de la corrida; sin el no hay donde dejarlo y no se sondea (argv vacio).
  */
 export function buildProbeCmd(input: BuildCommandInput): RuntimeCommand {
   if (input.workDir.length === 0) return { argv: [] }
   const promptFile = join(input.workDir, 'probe-prompt')
   writeFileSync(promptFile, PROBE_PROMPT)
-  const argv = ['claude', '-p', '--tools', '', '--output-format', 'json']
+  const argv = ['claude', '-p', '--tools', '', '--no-session-persistence', '--output-format', 'json']
   if (input.model.length > 0) argv.push('--model', input.model)
   if (input.providerConfig.length > 0) argv.push('--settings', input.providerConfig)
   const command: RuntimeCommand = { argv, stdinFile: promptFile }

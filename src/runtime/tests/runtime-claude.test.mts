@@ -201,6 +201,7 @@ describe('sonda de proveedor', () => {
     assert.deepEqual(built.argv.slice(0, 2), ['claude', '-p'])
     assert.equal(built.argv.includes('--agent'), false)
     assert.equal(hasPair(built.argv, '--tools', ''), true)
+    assert.equal(built.argv.includes('--no-session-persistence'), true)
     assert.equal(hasPair(built.argv, '--output-format', 'json'), true)
     assert.equal(hasPair(built.argv, '--model', 'Qwen3.8-27B-8bit'), true)
     assert.equal(hasPair(built.argv, '--settings', '/ruta/settings.json'), true)

@@ -14,6 +14,7 @@ Todo evento lleva `v: 1` y un `type` del vocabulario cerrado declarado en
 | `type` | Campos propios |
 |---|---|
 | `run.started` | `ts`, `runtime`, `agent`, `model|null`, `cwd` |
+| `model.fallback` | `ts`, `requested_model`, `fallback_model`, `reason` (opcional; ver "Sonda del proveedor alterno") |
 | `message` | `ts`, `role`, `text`, `kind?` (`text` o `thinking`) |
 | `tool.started` | `ts`, `tool`, `input_summary|null` |
 | `tool.completed` | `ts`, `tool`, `ok`, `duration_ms|null` |
@@ -105,7 +106,8 @@ productores emitan tipos arbitrarios.
 nuevo y no usa `cost_usd`. `legacy-cost-usd.jsonl` identifica expresamente una
 lectura v1 previa al corte. Los casos de
 limite de uso muestran `resets_at` poblado cuando el runtime ofrece esa senal y
-`null` cuando no la ofrece. `invalid-missing-field.jsonl`,
+`null` cuando no la ofrece. `valid-model-fallback.jsonl` muestra la caida al modelo de
+fallback tras una sonda fallida. `invalid-missing-field.jsonl`,
 `invalid-unknown-type.jsonl` e `invalid-status-mismatch.jsonl` son rechazables
 linea a linea.
 

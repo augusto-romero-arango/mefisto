@@ -428,6 +428,7 @@ export async function runAgent(argv: string[], env: NodeJS.ProcessEnv, warn: War
       }
     }
 
+    const requestedModel = options.model.length > 0 ? options.model : 'default'
     // `null` si el proveedor respondio o no se puede sondear; si no, el motivo de la caida.
     const probeProvider = async (): Promise<string | null> => {
       const probeCmd = adapter?.buildProbeCmd
@@ -503,14 +504,13 @@ export async function runAgent(argv: string[], env: NodeJS.ProcessEnv, warn: War
         ok = false
       }
       if (ok) {
-        humanLog(`PROBE: ${options.agent} ${options.model || 'default'} ok (${Math.round((Date.now() - started) / 1000)} s)`)
+        humanLog(`PROBE: ${options.agent} ${requestedModel} ok (${Math.round((Date.now() - started) / 1000)} s)`)
         return null
       }
       return probed.exitCode === 0
         ? 'el proveedor respondio con error o una salida ilegible'
         : `la sonda termino con exit ${probed.exitCode}`
     }
-    const requestedModel = options.model.length > 0 ? options.model : 'default'
     let fallback: JsonObject | null = null
     if (options.providerConfig.length > 0 && options.fallbackModel.length > 0) {
       const reason = await probeProvider()
