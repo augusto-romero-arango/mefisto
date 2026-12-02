@@ -150,6 +150,8 @@ desde `MEFISTO_RUNTIME_LIB_DIR` (por defecto, `lib/`) y usa lo que exporta:
 | `interactiveRefresh(env)` | no | `prompt <texto>` o `restart <comando-de-salida>`; `null` si el runtime no sabe refrescarse |
 | `defaultModel(profile, env)` | no | Modelo del perfil (vacio = heredar); `null` si no acepta el perfil |
 | `defaultEffort(nivel, env)` | no | Valor nativo del nivel (vacio = heredar); `null` si no lo acepta |
+| `buildProbeCmd(input)` | no | Misma forma que `buildCmd` para la sonda de proveedor (ver "Sonda del proveedor alterno"); `argv` vacio = no se puede sondear |
+| `probeSucceeded(salida, exit)` | no | `true` solo si la salida cruda de la sonda y su exit muestran que el proveedor sirvio el modelo |
 
 `buildCmd` recibe `{agent, cwd, promptFile, model, systemFile,
 resumeSessionId, effort, providerConfig, workDir, env}`. `model`,
@@ -186,6 +188,44 @@ proveedor con el que corre la invocacion; el runner la entrega tal cual a
 `buildCmd` como `providerConfig` y nunca la abre. El adaptador de Claude Code
 agrega `--settings <ruta>` junto a `--model` solo si no esta vacia, y el fake
 agrega `--fake-provider-config <ruta>`. Sin el flag el argv no cambia.
+
+`--fallback-model <opaco>` (MEF-ADR-0058) es el modelo default al que cae el stage
+si la sonda del proveedor alterno falla; solo tiene efecto junto a
+`--provider-config`.
+
+### Sonda del proveedor alterno (issue #2633)
+
+Con `--provider-config` y `--fallback-model` a la vez, y si el adaptador declara
+`buildProbeCmd` y `probeSucceeded`, el runner sondea al proveedor **antes** del
+stage. Sin uno de los dos flags, o con un adaptador sin la capacidad
+(MEF-ADR-0050), no sondea y hace exactamente lo de siempre.
+
+La sonda corre con las mismas opciones de modelo, proveedor y effort del stage,
+sin el agente ni herramientas, y con `cwd` en el directorio temporal de la
+corrida, nunca en el worktree. El runner la vigila con el mismo watchdog que al
+stage y `MEFISTO_PROVIDER_PROBE_SECONDS` fija su timeout (default `180`, entero
+>= 1; un valor invalido cae al default con un aviso en stderr). El adaptador
+de Claude Code la arma como `claude -p` sin `--agent` y la juzga por exit 0 y
+`is_error: false`: `subtype` no sirve, porque el CLI reporta `success` tambien
+cuando falla.
+
+- Sonda exitosa: el stage corre con el proveedor y `--events-log` recibe
+  `PROBE: <agente> <modelo> ok (<s> s)`, util para ver la latencia de carga del
+  modelo local.
+- Sonda fallida o vencida: el stage corre con `--fallback-model` y sin
+  configuracion de proveedor. `run.started.model` ya trae el modelo efectivo,
+  el JSONL neutral registra justo despues un evento `model.fallback`
+  (`requested_model`, `fallback_model`, `reason`) y `--events-log` recibe
+  `FALLBACK: <agente> <modelo solicitado> -> <fallback> (<motivo>)`. La linea
+  usa el id del agente porque el runner no conoce las claves de stage; la
+  construye `formatFallbackLine` de `lib/mefisto-runtime.mts`, que los pipelines
+  reutilizan para los demas fallbacks.
+
+La sonda no sustituye al reintento corto ni al hold de MEF-ADR-0051: solo
+decide con que modelo arranca el stage.
+
+El adaptador `fake` modela la sonda con `MEFISTO_FAKE_PROBE` (`success`,
+`slow-success`, `error`, `illegible`, `hang`).
 
 El id `<agent>` es opaco para el runner y obligatorio en su interfaz. El
 adaptador de Claude Code lo entrega al CLI como `--agent <id>`, para que el

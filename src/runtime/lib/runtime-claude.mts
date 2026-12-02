@@ -2,7 +2,7 @@
 // su stream-json al JSONL neutral de `contract/run-events.schema.json`. Es el unico modulo que
 // nombra el CLI y sus flags.
 
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { JqError, alt, get, isObject, path, slice, toText, typeOf } from '../../../scripts/lib/jq-values.mts'
@@ -76,6 +76,41 @@ export function buildCmd(input: BuildCommandInput): RuntimeCommand {
   const command: RuntimeCommand = { argv, stdinFile: input.promptFile }
   if (input.effort.length > 0) command.env = { CLAUDE_CODE_EFFORT_LEVEL: input.effort }
   return command
+}
+
+const PROBE_PROMPT = 'Responde solo: ok\n'
+
+/**
+ * Sonda de proveedor (MEF-ADR-0058): `claude -p` sin `--agent` y sin herramientas, con el mismo
+ * modelo, `--settings` y effort del stage. El prompt viaja por un archivo del directorio temporal
+ * de la corrida; sin el no hay donde dejarlo y no se sondea (argv vacio).
+ */
+export function buildProbeCmd(input: BuildCommandInput): RuntimeCommand {
+  if (input.workDir.length === 0) return { argv: [] }
+  const promptFile = join(input.workDir, 'probe-prompt')
+  writeFileSync(promptFile, PROBE_PROMPT)
+  const argv = ['claude', '-p', '--tools', '', '--output-format', 'json']
+  if (input.model.length > 0) argv.push('--model', input.model)
+  if (input.providerConfig.length > 0) argv.push('--settings', input.providerConfig)
+  const command: RuntimeCommand = { argv, stdinFile: promptFile }
+  if (input.effort.length > 0) command.env = { CLAUDE_CODE_EFFORT_LEVEL: input.effort }
+  return command
+}
+
+/**
+ * Exito = exit 0 y `is_error: false` en el resultado. `subtype` no sirve: el CLI reporta
+ * `success` tambien cuando falla (MEF-ADR-0058).
+ */
+export function probeSucceeded(rawOutput: string, exitCode: number): boolean {
+  if (exitCode !== 0) return false
+  let parsed: Json
+  try {
+    parsed = JSON.parse(rawOutput) as Json
+  } catch {
+    return false
+  }
+  const result = Array.isArray(parsed) ? parsed.findLast((event) => isObject(event) && event.type === 'result') : parsed
+  return isObject(result) && result.is_error === false
 }
 
 const TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.([0-9]+))?Z$/

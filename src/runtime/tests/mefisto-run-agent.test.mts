@@ -387,6 +387,24 @@ describe('opciones que viajan al adaptador', { concurrency: true }, () => {
     }
   })
 
+  test('--fallback-model sin --provider-config (o al reves) no sondea ni cambia el argv ni los eventos', async () => {
+    const baseline = await withArgs(['--model', 'm'])
+    const cases = [
+      ['--model', 'm', '--fallback-model', 'dflt'],
+      ['--model', 'm', '--provider-config', '/ruta/settings.json'],
+    ]
+    for (const args of cases) {
+      const probeArgs = join(work, `probe-${++serial}.txt`)
+      const argsFile = join(work, `args-${++serial}.txt`)
+      const run = await fake('success', args, { MEFISTO_FAKE_ARGS_FILE: argsFile, MEFISTO_FAKE_PROBE_ARGS_FILE: probeArgs })
+      assert.equal(run.status, 0)
+      assert.deepEqual(run.events.map((event) => event.type), baseline.events.map((event) => event.type))
+      assert.equal(run.events[0]?.model, 'm')
+      assert.equal(after(readFileSync(argsFile, 'utf8').split('\n'), '--fake-model'), 'm')
+      assert.equal(existsSync(probeArgs), false)
+    }
+  })
+
   test('--resume-session se reenvia tal cual y omitido no agrega nada', async () => {
     const given = await withArgs(['--resume-session', 'sess-resume-1'])
     assert.equal(given.status, 0)
@@ -749,4 +767,105 @@ export function translate() { return [] }
       assert.deepEqual(readEvents(eventLog).map((event) => event.type), ['run.started'])
     })
   }
+})
+
+describe('sonda del proveedor alterno (MEF-ADR-0058)', { concurrency: true }, () => {
+  interface ProbeRun extends FakeRun {
+    human: string
+    stageArgv: string[]
+    probeArgs: string[]
+  }
+  async function probed(probe: string, env: NodeJS.ProcessEnv = {}, extra: string[] = []): Promise<ProbeRun> {
+    const id = ++serial
+    const human = join(work, `probe-${id}.events`)
+    const stageArgs = join(work, `probe-stage-${id}.txt`)
+    const probeArgs = join(work, `probe-argv-${id}.txt`)
+    const run = await fake(
+      'success',
+      ['--model', 'qwen-local', '--provider-config', '/ruta/settings.json', '--fallback-model', 'modelo-default', '--effort', 'high', '--events-log', human, ...extra],
+      { MEFISTO_FAKE_PROBE: probe, MEFISTO_FAKE_ARGS_FILE: stageArgs, MEFISTO_FAKE_PROBE_ARGS_FILE: probeArgs, ...env },
+    )
+    const lines = (file: string): string[] => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').slice(0, -1) : [])
+    return {
+      ...run,
+      human: existsSync(human) ? readFileSync(human, 'utf8') : '',
+      stageArgv: lines(stageArgs),
+      probeArgs: lines(probeArgs),
+    }
+  }
+  const flag = (argv: string[], name: string): string | undefined => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined)
+
+  test('sonda exitosa: el stage corre con el proveedor y events.log recibe PROBE', async () => {
+    const run = await probed('success')
+    assertOutcome(run, 0, 'success', null)
+    assert.equal(flag(run.stageArgv, '--fake-model'), 'qwen-local')
+    assert.equal(flag(run.stageArgv, '--fake-provider-config'), '/ruta/settings.json')
+    assert.equal(run.events.some((event) => event.type === 'model.fallback'), false)
+    assert.equal(run.events[0]?.model, 'qwen-local')
+    assert.match(run.human, /^\[\d\d:\d\d:\d\d\] PROBE: test-agent qwen-local ok \(\d+ s\)$/m)
+    assert.doesNotMatch(run.human, /FALLBACK:/)
+  })
+
+  test('la sonda lleva modelo, proveedor y effort del stage, y corre fuera del worktree', async () => {
+    const run = await probed('success')
+    assert.equal(flag(run.probeArgs, '--fake-model'), 'qwen-local')
+    assert.equal(flag(run.probeArgs, '--fake-provider-config'), '/ruta/settings.json')
+    assert.equal(flag(run.probeArgs, '--fake-effort'), 'high')
+    const cwd = run.probeArgs.find((line) => line.startsWith('CWD='))?.slice(4) ?? ''
+    assert.notEqual(cwd, '')
+    assert.equal(cwd.includes('mefisto-run-agent.'), true)
+    assert.equal(cwd.includes(workdir), false)
+  })
+
+  for (const [probe, reason] of [
+    ['error', /la sonda termino con exit 1/],
+    ['illegible', /el proveedor respondio con error o una salida ilegible/],
+  ] as const) {
+    test(`sonda '${probe}': el stage cae al fallback sin proveedor, con model.fallback y FALLBACK`, async () => {
+      const run = await probed(probe)
+      assertOutcome(run, 0, 'success', null)
+      assert.equal(flag(run.stageArgv, '--fake-model'), 'modelo-default')
+      assert.equal(run.stageArgv.includes('--fake-provider-config'), false)
+      assert.equal(run.events[0]?.model, 'modelo-default')
+      const fallback = run.events.find((event) => event.type === 'model.fallback')
+      assert.equal(run.events[1], fallback)
+      assert.equal(fallback?.requested_model, 'qwen-local')
+      assert.equal(fallback?.fallback_model, 'modelo-default')
+      assert.match(String(fallback?.reason), reason)
+      assert.match(run.human, new RegExp(`^\\[\\d\\d:\\d\\d:\\d\\d\\] FALLBACK: test-agent qwen-local -> modelo-default \\(.*\\)$`, 'm'))
+      assert.doesNotMatch(run.human, /PROBE:/)
+    })
+  }
+
+  test('una sonda que vence el timeout cae al fallback', async () => {
+    const started = Date.now()
+    const run = await probed('hang', { MEFISTO_PROVIDER_PROBE_SECONDS: '1' })
+    assertOutcome(run, 0, 'success', null)
+    assert.equal(Date.now() - started < 30000, true)
+    assert.equal(flag(run.stageArgv, '--fake-model'), 'modelo-default')
+    assert.equal(run.stageArgv.includes('--fake-provider-config'), false)
+    assert.match(String(run.events.find((event) => event.type === 'model.fallback')?.reason), /la sonda vencio el timeout de 1s/)
+    assert.match(run.human, /FALLBACK: test-agent qwen-local -> modelo-default \(la sonda vencio el timeout de 1s\)/)
+  })
+
+  for (const value of ['abc', '0', '-5', '1.5']) {
+    test(`MEFISTO_PROVIDER_PROBE_SECONDS='${value}' usa 180 s y avisa`, async () => {
+      const run = await probed('success', { MEFISTO_PROVIDER_PROBE_SECONDS: value })
+      assertOutcome(run, 0, 'success', null)
+      assert.equal(flag(run.stageArgv, '--fake-provider-config'), '/ruta/settings.json')
+      assert.match(run.stderr, new RegExp(`AVISO: MEFISTO_PROVIDER_PROBE_SECONDS='${value}' invalido .*default \\(180s\\)`))
+      assert.match(run.human, /PROBE: test-agent qwen-local ok/)
+    })
+  }
+
+  test('un valor valido no deja aviso', async () => {
+    const run = await probed('success', { MEFISTO_PROVIDER_PROBE_SECONDS: '30' })
+    assert.doesNotMatch(run.stderr, /MEFISTO_PROVIDER_PROBE_SECONDS/)
+  })
+
+  test('los eventos de la caida cumplen el contrato y sobreviven a --redact-observability', async () => {
+    const run = await probed('error', {}, ['--redact-observability'])
+    assertOutcome(run, 0, 'success', null)
+    assert.equal(run.events.some((event) => event.type === 'model.fallback'), true)
+  })
 })

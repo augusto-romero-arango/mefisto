@@ -8,6 +8,8 @@ import { dump } from '../../../scripts/lib/jq-values.mts'
 import type { JsonObject } from '../../../scripts/lib/jq-values.mts'
 import {
   buildCmd,
+  buildProbeCmd,
+  probeSucceeded,
   defaultEffort,
   defaultModel,
   interactiveRefresh,
@@ -175,6 +177,60 @@ describe('buildCmd', () => {
       ['quick', 'light', 'standard', 'thorough', 'exhaustive', 'otro'].map(defaultEffort),
       ['low', 'medium', 'high', 'xhigh', 'max', null],
     )
+  })
+})
+
+describe('sonda de proveedor', () => {
+  const probe = (overrides: Partial<BuildCommandInput> = {}) =>
+    buildProbeCmd({
+      agent: 'writer',
+      cwd: work,
+      promptFile: prompt,
+      model: '',
+      systemFile: '',
+      resumeSessionId: '',
+      effort: '',
+      providerConfig: '',
+      workDir: work,
+      env: {},
+      ...overrides,
+    })
+
+  test('buildProbeCmd no carga al agente ni da herramientas, y lleva modelo y settings del stage', () => {
+    const built = probe({ model: 'Qwen3.8-27B-8bit', providerConfig: '/ruta/settings.json', effort: 'xhigh' })
+    assert.deepEqual(built.argv.slice(0, 2), ['claude', '-p'])
+    assert.equal(built.argv.includes('--agent'), false)
+    assert.equal(hasPair(built.argv, '--tools', ''), true)
+    assert.equal(hasPair(built.argv, '--output-format', 'json'), true)
+    assert.equal(hasPair(built.argv, '--model', 'Qwen3.8-27B-8bit'), true)
+    assert.equal(hasPair(built.argv, '--settings', '/ruta/settings.json'), true)
+    assert.deepEqual(built.env, { CLAUDE_CODE_EFFORT_LEVEL: 'xhigh' })
+    assert.equal(built.stdinFile, join(work, 'probe-prompt'))
+    assert.match(readFileSync(join(work, 'probe-prompt'), 'utf8'), /\S/)
+  })
+
+  test('buildProbeCmd sin directorio temporal no sondea', () => {
+    assert.deepEqual(probe({ workDir: '' }).argv, [])
+  })
+
+  test('probeSucceeded acepta exit 0 con is_error false', () => {
+    assert.equal(probeSucceeded('{"type":"result","subtype":"success","is_error":false,"result":"ok"}', 0), true)
+    assert.equal(probeSucceeded('[{"type":"system"},{"type":"result","is_error":false}]', 0), true)
+  })
+
+  test('probeSucceeded rechaza is_error true aunque el subtype diga success', () => {
+    assert.equal(probeSucceeded('{"type":"result","subtype":"success","is_error":true,"api_error_status":404}', 0), false)
+    assert.equal(probeSucceeded('[{"type":"result","subtype":"success","is_error":true}]', 0), false)
+  })
+
+  test('probeSucceeded rechaza exit distinto de cero, JSON ilegible y formas inesperadas', () => {
+    assert.equal(probeSucceeded('{"is_error":false}', 1), false)
+    assert.equal(probeSucceeded('no es json', 0), false)
+    assert.equal(probeSucceeded('', 0), false)
+    assert.equal(probeSucceeded('{"is_error":fal', 0), false)
+    assert.equal(probeSucceeded('"texto"', 0), false)
+    assert.equal(probeSucceeded('[]', 0), false)
+    assert.equal(probeSucceeded('{"type":"result"}', 0), false)
   })
 })
 

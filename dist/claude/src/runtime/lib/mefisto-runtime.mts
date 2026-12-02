@@ -60,6 +60,20 @@ export interface RuntimeAdapter {
   defaultModel?: (profile: string, env: NodeJS.ProcessEnv) => string | null
   /** Valor nativo de un nivel de effort (vacio = heredar); `null` si no acepta el nivel. */
   defaultEffort?: (level: string, env: NodeJS.ProcessEnv) => string | null
+  /**
+   * Sonda de proveedor (MEF-ADR-0058): arma la invocacion corta que confirma que el modelo
+   * responde, con las mismas opciones de modelo, proveedor y effort del stage y sin cargar al
+   * agente. Un `argv` vacio significa que no se puede sondear. Sin esta capacidad y
+   * `probeSucceeded` el runner no sondea y el stage corre directo (MEF-ADR-0050).
+   */
+  buildProbeCmd?: (input: BuildCommandInput) => RuntimeCommand
+  /** Juzga la salida de la sonda: `true` solo si el proveedor sirvio el modelo. */
+  probeSucceeded?: (rawOutput: string, exitCode: number) => boolean
+}
+
+/** Linea de `events.log` de una caida al modelo default (MEF-ADR-0058 decision 7). */
+export function formatFallbackLine(agent: string, requested: string, fallback: string, reason: string): string {
+  return `FALLBACK: ${agent} ${requested} -> ${fallback} (${reason})`
 }
 
 const RUNTIME_ID = /^[a-z0-9_]+$/
