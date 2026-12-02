@@ -4,6 +4,19 @@ Todo cambio notable a este proyecto se documenta aquí. Sigue [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.58.0] - 2026-12-02
+
+### Added
+
+- Se agrega MEF-ADR-0058 (proveedores alternos de modelo por stage con fallback al default): proveedor con nombre en `.mefisto/models.json` pasado al runtime como `--settings`, asignacion `proveedor/modelo`, sonda previa de 180 s (`MEFISTO_PROVIDER_PROBE_SECONDS`), reanudacion de la sesion en el default ante caida a mitad de stage y linea `FALLBACK:` en `events.log`. Enmienda MEF-ADR-0049 (seccion 4) y MEF-ADR-0051 (seccion 1).
+- Runner neutral: resolucion `proveedor/modelo` en `src/runtime/` (MEF-ADR-0058, decisiones 1, 2, 3 y 6). `validateModelsMapping` acepta `<runtime>.providers.<nombre>.settings`; `resolveProviderModel` descompone el modelo final de un stage en `direct`, `provider` (con la ruta absoluta del settings, `~/` expandido, solo `stat`) o `unresolvable` con motivo; `resolveFallbackModel` calcula el default saltando los valores con prefijo de proveedor. El runner acepta `--provider-config <ruta>` y lo entrega a `buildCmd` como `providerConfig`; el adaptador de Claude Code emite `--settings <ruta>` junto a `--model` y, sin el flag, el argv no cambia. Ningun pipeline lo emite aun (#2634, #2635).
+- El runner neutral (`src/runtime/mefisto-run-agent.mts`) acepta `--fallback-model` y, junto a `--provider-config`, sondea al proveedor alterno antes del stage (timeout de 180 s, `MEFISTO_PROVIDER_PROBE_SECONDS`): si la sonda falla o vence, el stage corre con el modelo de fallback y sin configuracion de proveedor, con evento `model.fallback` y lineas `FALLBACK:`/`PROBE:` en `events.log` (MEF-ADR-0058). `RuntimeAdapter` suma las capacidades opcionales `buildProbeCmd` y `probeSucceeded` (implementadas en los adaptadores de Claude Code y `fake`) y el nucleo exporta `formatFallbackLine`.
+- Los cinco pipelines publicados (`tdd`, `tooling`, `iac`, `scaffold` y `pr-sync`) asignan un modelo de otro proveedor por stage (`proveedor/modelo`, en `--models` de `/implement` y `/tooling` o en `profiles`/`agents` de `.mefisto/models.json`) y, si el proveedor no esta disponible (no declarado, sonda fallida o caida a mitad), el stage corre con el modelo default reanudando la sesion y sin hold, con la linea `FALLBACK:` en `events.log` (MEF-ADR-0058).
+
+### Changed
+
+- `/mefisto-tooling` acepta `proveedor/modelo` en `--models` (y en el mapping local) y corre el stage en el proveedor alterno declarado en `providers` de `.mefisto/models.json`, con caida al modelo default (MEF-ADR-0058, decisiones 3, 5 y 6). El pipeline descompone el modelo por rol (`writer`, `reviewer`), calcula el fallback y pasa `--provider-config` y `--fallback-model` al runner; un proveedor no resoluble corre con el default desde el inicio y deja la linea `FALLBACK:`. En un stage con proveedor alterno, un `PROVIDER_UNAVAILABLE` o `API_ERROR_CLIENT` cambia de inmediato al fallback, sin reintento corto ni hold, reanudando la sesion si puede (enmienda de MEF-ADR-0051); `STREAM_CUT`, `TIMEOUT` y las senales conservan su trato, y un stage sin proveedor alterno no cambia. La invocacion muestra el modelo solicitado y el efectivo, y el resumen de una corrida con `--variant` dice si algun stage cayo al fallback.
+
 ## [0.57.0] - 2026-11-12
 
 ### Added
@@ -3732,7 +3745,8 @@ Y reemplazar referencias en `CLAUDE.md` del proyecto: `/eda-evsourcing-azure-har
 - Los agentes `reviewer` e `implementer` mantienen el placeholder literal `ADR-XXXX` en sus plantillas de reporte (no es un bug; el agente lo sustituye en tiempo de ejecución por el número real del ADR aplicable).
 - Los ejemplos de código en `test-writer.md`, `implementer.md` y `smoke-test-writer.md` conservan nombres concretos de un proyecto consumidor (`Programacion`, `ControlHoras`) anotados en el "Contrato con el consumidor" de cada agente como ejemplos pedagógicos.
 
-[Unreleased]: https://github.com/augusto-romero-arango/mefisto/compare/v0.57.0...HEAD
+[Unreleased]: https://github.com/augusto-romero-arango/mefisto/compare/v0.58.0...HEAD
+[0.58.0]: https://github.com/augusto-romero-arango/mefisto/compare/v0.57.0...v0.58.0
 [0.57.0]: https://github.com/augusto-romero-arango/mefisto/compare/v0.56.0...v0.57.0
 [0.56.0]: https://github.com/augusto-romero-arango/mefisto/compare/v0.55.0...v0.56.0
 [0.55.0]: https://github.com/augusto-romero-arango/mefisto/compare/v0.54.1...v0.55.0
