@@ -376,6 +376,17 @@ describe('opciones que viajan al adaptador', { concurrency: true }, () => {
     assert.deepEqual(omitted.argv, ['__mefisto-fake-emit', 'test-agent', prompt, ''])
   })
 
+  test('--provider-config llega a buildCmd; vacio u omitido no agrega nada', async () => {
+    const given = await withArgs(['--model', 'm', '--provider-config', '/ruta/al/settings.json'])
+    assert.equal(given.status, 0)
+    assert.equal(after(given.argv, '--fake-provider-config'), '/ruta/al/settings.json')
+    assert.equal(after(given.argv, '--fake-model'), 'm')
+    for (const args of [[], ['--provider-config', '']]) {
+      const inherited = await withArgs(args)
+      assert.deepEqual([inherited.status, inherited.argv.includes('--fake-provider-config')], [0, false])
+    }
+  })
+
   test('--resume-session se reenvia tal cual y omitido no agrega nada', async () => {
     const given = await withArgs(['--resume-session', 'sess-resume-1'])
     assert.equal(given.status, 0)

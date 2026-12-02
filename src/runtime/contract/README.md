@@ -120,7 +120,7 @@ El runner es `src/runtime/mefisto-run-agent.mts` (MEF-ADR-0057), que se invoca
 con `node`.
 Recibe `--agent`, `--cwd`, `--prompt-file` y `--event-log`; acepta `--runtime`,
 modelo opaco, system prompt, timeout, raw/stderr logs, `--events-log`,
-`--resume-session`, `--effort` y `--redact-observability`. Este ultimo es
+`--resume-session`, `--effort`, `--provider-config` y `--redact-observability`. Este ultimo es
 opt-in y transforma por igual los anexos en vivo y el stream final: omite
 `message`, deja `tool.started.input_summary` en `null` y reemplaza
 `error.detail` por el texto estable `detalle redactado: <error.kind>`. Conserva
@@ -152,9 +152,10 @@ desde `MEFISTO_RUNTIME_LIB_DIR` (por defecto, `lib/`) y usa lo que exporta:
 | `defaultEffort(nivel, env)` | no | Valor nativo del nivel (vacio = heredar); `null` si no lo acepta |
 
 `buildCmd` recibe `{agent, cwd, promptFile, model, systemFile,
-resumeSessionId, effort, workDir, env}`. `model`, `resumeSessionId` y `effort`
-son opacos para el runner y llegan vacios cuando no se pidieron: vacio
-significa heredar y no agrega nada al argv ni al entorno. `workDir` es el
+resumeSessionId, effort, providerConfig?, workDir, env}`. `model`,
+`resumeSessionId`, `effort` y `providerConfig` son opacos para el runner y
+llegan vacios cuando no se pidieron: vacio significa heredar y no agrega nada
+al argv ni al entorno. `workDir` es el
 directorio temporal de la corrida, que el runner crea antes de llamar a
 `buildCmd` y borra al terminar; el proceso lo recibe ademas en
 `MEFISTO_RUNTIME_WORK_DIR`.
@@ -179,6 +180,12 @@ Cada adaptador lo aplica a su manera: el de Claude Code devuelve
 `env: {CLAUDE_CODE_EFFORT_LEVEL: <valor>}` (la variable prevalece sobre el campo
 `effort` del frontmatter del agente, que el flag no logra) y el fake agrega
 `--fake-effort <valor>`.
+
+`--provider-config <ruta>` (MEF-ADR-0058) es la ruta a la configuracion del
+proveedor con el que corre la invocacion; el runner la entrega tal cual a
+`buildCmd` como `providerConfig` y nunca la abre. El adaptador de Claude Code
+agrega `--settings <ruta>` junto a `--model` solo si no esta vacia, y el fake
+agrega `--fake-provider-config <ruta>`. Sin el flag el argv no cambia.
 
 El id `<agent>` es opaco para el runner y obligatorio en su interfaz. El
 adaptador de Claude Code lo entrega al CLI como `--agent <id>`, para que el
@@ -253,7 +260,7 @@ extra puede quedar sin commitear (lo juzga `agentWorkIsTrustworthy`).
 
 `validateModelsMapping` de `lib/mefisto-models.mts` valida el mapping abierto
 que entrega cada caller; `resolveModel` y `resolveEffort` lo resuelven. La forma es `<runtime-id> -> {profiles,
-agents, efforts}` (las tres claves opcionales); `profiles` solo admite `fast`,
+agents, efforts, providers}` (las cuatro claves opcionales); `profiles` solo admite `fast`,
 `balanced` y `deep`, y cada modelo es un string no vacio (se preservan
 espacios). `models.example.json` usa
 placeholders y no declara un conjunto cerrado de runtimes.
@@ -266,6 +273,34 @@ perfil, `defaultModel` del adaptador y herencia (cadena vacia). Una ruta
 omitida, inexistente o vacia equivale a no tener mapping; JSON o forma
 invalidos fallan como `<archivo>: <campo>: <motivo>`. El nucleo no deriva la
 ruta ni consulta estado, Git o cwd.
+
+### Bloque `providers` y asignacion `proveedor/modelo` (MEF-ADR-0058)
+
+`<runtime-id>.providers.<nombre>.settings` declara un proveedor con nombre: una
+ruta absoluta, o con prefijo `~/` (se expande con el home del usuario), a la
+configuracion del runtime para ese proveedor. Mefisto nunca abre ese archivo
+(custodia de credenciales en el runtime, MEF-ADR-0049): solo comprueba con
+`stat` que existe y entrega la ruta al adaptador. `validateModelsMapping` acepta
+la clave y ninguna entrada suya invalida el mapping.
+
+`resolveProviderModel({runtime, model, mappingFile?, home?})` descompone el
+modelo final de un stage (venga de `--models` o del mapping) partiendo en el
+**primer** `/`. Si el prefijo tiene forma de nombre de proveedor
+(`^[a-z0-9][a-z0-9-]*$`) es un proveedor; el resto es el modelo nativo y puede
+contener `/` (`omlx/org/modelo` -> proveedor `omlx`, modelo `org/modelo`).
+Devuelve uno de tres desenlaces:
+
+| `kind` | Cuando | Campos |
+|---|---|---|
+| `direct` | Sin `/`, o prefijo sin forma de proveedor (p. ej. un ARN con `:`) | `model` intacto |
+| `provider` | Proveedor declarado, bien formado y con archivo existente | `provider`, `model` nativo, `providerConfig` (ruta absoluta) |
+| `unresolvable` | Proveedor no declarado, entrada mal formada, ruta relativa, archivo inexistente o mapping invalido | `provider`, `model`, `reason` legible |
+
+Un proveedor mal configurado nunca aborta la corrida: el llamador cae al
+default (MEF-ADR-0058 decision 6). `resolveFallbackModel({runtime, agentId,
+profile, mappingFile?})` calcula ese default con la precedencia de
+`resolveModel` (agente, perfil, `defaultModel` del adaptador, herencia) saltando
+los valores del mapping cuyo prefijo es un proveedor y sin override.
 
 ### Bloque `efforts`
 

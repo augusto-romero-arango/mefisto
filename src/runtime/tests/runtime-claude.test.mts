@@ -72,6 +72,7 @@ function command(overrides: Partial<BuildCommandInput> = {}) {
     systemFile: '',
     resumeSessionId: '',
     effort: '',
+    providerConfig: '',
     workDir: '',
     env: {},
     ...overrides,
@@ -101,6 +102,15 @@ describe('buildCmd', () => {
     assert.equal(built.argv.some((arg) => arg.includes('Instrucciones de prueba.')), false)
     assert.equal(built.argv.some((arg) => arg.includes('non-interactive print mode')), false)
     assert.equal(built.env, undefined)
+  })
+
+  test('providerConfig emite --settings junto a --model; vacio u omitido no cambia el argv', () => {
+    const given = command({ model: 'Qwen3.8-27B-8bit', providerConfig: '/ruta/settings.json' })
+    assert.equal(hasPair(given.argv, '--settings', '/ruta/settings.json'), true)
+    assert.equal(hasPair(given.argv, '--model', 'Qwen3.8-27B-8bit'), true)
+    const plain = command({ model: 'sonnet' })
+    assert.equal(plain.argv.includes('--settings'), false)
+    assert.deepEqual(command({ model: 'sonnet', providerConfig: '' }).argv, plain.argv)
   })
 
   test('modelo y system file vacios no agregan sus flags', () => {

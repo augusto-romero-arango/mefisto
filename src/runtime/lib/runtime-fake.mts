@@ -77,6 +77,7 @@ export function buildCmd(input: BuildCommandInput): RuntimeCommand {
   const argv = [process.execPath, fileURLToPath(import.meta.url), EMIT, input.agent, input.promptFile, input.systemFile]
   if (input.model.length > 0) argv.push('--fake-model', input.model)
   if (input.effort.length > 0) argv.push('--fake-effort', input.effort)
+  if ((input.providerConfig ?? '').length > 0) argv.push('--fake-provider-config', input.providerConfig as string)
   if (input.resumeSessionId.length > 0) argv.push('--fake-resume', input.resumeSessionId)
   if (input.workDir.length === 0 || !isDirectory(input.workDir)) return { argv }
 
@@ -233,7 +234,7 @@ export async function emit(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
     const value = argv[index + 1] ?? ''
     if (argv[index] === '--fake-model') model = value.length > 0 ? value : null
     else if (argv[index] === '--fake-effort') effort = value.length > 0 ? value : null
-    else if (argv[index] !== '--fake-resume') continue
+    else if (argv[index] !== '--fake-resume' && argv[index] !== '--fake-provider-config') continue
     index++
   }
   const tail = `"model":${JSON.stringify(model)},"effort":${JSON.stringify(effort)}`
