@@ -48,6 +48,10 @@ function stripBlankEdges(lines: string[]): string[] {
   return lines.slice(start, end)
 }
 
+function isFooterLine(line: string): boolean {
+  return line.trim() === '' || LINK_DEF.test(line)
+}
+
 function isCategory(value: string | undefined): value is Category {
   return value !== undefined && value in CATEGORY_HEADER
 }
@@ -79,30 +83,27 @@ export function consolidateChangelogFragments(repoRoot: string): string | null {
   if (block === null) return 'ERROR: no se encontro la seccion [Unreleased]'
   const header = block[1] ?? ''
 
-  // El pie de enlaces es la racha final de definiciones de enlace y lineas en blanco; se procesa
-  // aparte para reescribirla al final del bloque y que las entradas nuevas no queden por debajo de el.
+  // Solo la racha final de definiciones de enlace es el pie: se reescribe tras las subsecciones para
+  // que las entradas nuevas no queden debajo de el, y una definicion dentro de una entrada no se mueve.
   const rawLines = splitLines(block[2] ?? '')
   let cut = rawLines.length
-  while (cut > 0 && ((rawLines[cut - 1] ?? '').trim() === '' || LINK_DEF.test(rawLines[cut - 1] ?? ''))) cut--
+  while (cut > 0 && isFooterLine(rawLines[cut - 1] ?? '')) cut--
   const footer = stripBlankEdges(rawLines.slice(cut))
   const bodyLines = rawLines.slice(0, cut)
 
-  // Una subseccion repetida se fusiona en la posicion de su primera aparicion: las lineas de cada
-  // aparicion se anexion en orden y el encabezado sale una sola vez.
+  // Una subseccion repetida se fusiona en la posicion de su primera aparicion.
   const existing = new Map<string, string[]>()
   const order: string[] = []
   let preamble: string[] = []
   let current: string | null = null
   let currentLines: string[] = []
   const close = (): void => {
-    if (current === null) {
-      preamble = currentLines
-      return
-    }
-    if (existing.has(current)) existing.get(current)?.push(...stripBlankEdges(currentLines))
+    const lines = stripBlankEdges(currentLines)
+    if (current === null) preamble = lines
+    else if (existing.has(current)) existing.get(current)?.push(...lines)
     else {
       order.push(current)
-      existing.set(current, stripBlankEdges(currentLines))
+      existing.set(current, lines)
     }
   }
   for (const line of bodyLines) {
@@ -116,9 +117,6 @@ export function consolidateChangelogFragments(repoRoot: string): string | null {
     currentLines = []
   }
   close()
-
-  preamble = stripBlankEdges(preamble)
-  for (const [name, lines] of existing) existing.set(name, stripBlankEdges(lines))
 
   for (const category of CATEGORIES) {
     if (buckets[category].length === 0) continue
@@ -134,9 +132,10 @@ export function consolidateChangelogFragments(repoRoot: string): string | null {
   if (preamble.length > 0) lines.push(...preamble, '')
   for (const name of order) lines.push(`### ${name}`, '', ...(existing.get(name) ?? []), '')
   if (footer.length > 0) lines.push(...footer, '')
-  const body = `${lines.join('\n').replace(/\n+$/, '')}\n\n`
+  const tail = text.slice(block.index + block[0].length)
+  const body = `${lines.join('\n').replace(/\n+$/, '')}\n${tail === '' ? '' : '\n'}`
 
-  writeFileSync(changelogPath, text.slice(0, block.index) + header + body + text.slice(block.index + block[0].length))
+  writeFileSync(changelogPath, text.slice(0, block.index) + header + body + tail)
   for (const path of consumed) rmSync(path)
   return null
 }

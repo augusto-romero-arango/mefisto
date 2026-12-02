@@ -258,9 +258,9 @@ Nota manual suelta, sin subseccion.
 - fix nuevo
 
 [Unreleased]: https://x/compare/v0.1.0...HEAD
-
 `,
     )
+    assert.deepEqual(readdirSync(join(root, 'changelog.d')), [])
   })
 
   test('la fusion no deduplica entradas: una entrada repetida se conserva', () => {
@@ -268,6 +268,14 @@ Nota manual suelta, sin subseccion.
       'CHANGELOG.md': `# Changelog
 
 ## [Unreleased]
+
+### Added
+
+- misma entrada
+
+### Fixed
+
+- fix A
 
 ### Added
 
@@ -292,6 +300,11 @@ Nota manual suelta, sin subseccion.
 
 - misma entrada
 - misma entrada
+- misma entrada
+
+### Fixed
+
+- fix A
 
 ## [0.1.0] - 2026-01-01
 
