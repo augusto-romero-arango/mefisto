@@ -8,6 +8,7 @@ export const UNRELEASED_BLOCK = /^(##\s*\[Unreleased\][^\n]*\n)(.*?)(?=^##\s*\[|
 
 const LINE_BREAK = /\r\n|[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029]/
 const SUBSECTION = /^###\s*([\p{L}\p{N}_]+)/u
+const LINK_DEF = /^\[[^\]]+\]:\s+\S/
 const CATEGORY_HEADER = { added: 'Added', changed: 'Changed', fixed: 'Fixed', removed: 'Removed' } as const
 type Category = keyof typeof CATEGORY_HEADER
 const CATEGORIES = Object.keys(CATEGORY_HEADER) as Category[]
@@ -47,6 +48,10 @@ function stripBlankEdges(lines: string[]): string[] {
   return lines.slice(start, end)
 }
 
+function isFooterLine(line: string): boolean {
+  return line.trim() === '' || LINK_DEF.test(line)
+}
+
 function isCategory(value: string | undefined): value is Category {
   return value !== undefined && value in CATEGORY_HEADER
 }
@@ -78,17 +83,30 @@ export function consolidateChangelogFragments(repoRoot: string): string | null {
   if (block === null) return 'ERROR: no se encontro la seccion [Unreleased]'
   const header = block[1] ?? ''
 
-  // Una subseccion repetida conserva solo las lineas de su ultima aparicion, y sale una vez por cada una.
+  // Solo la racha final de definiciones de enlace es el pie: se reescribe tras las subsecciones para
+  // que las entradas nuevas no queden debajo de el, y una definicion dentro de una entrada no se mueve.
+  const rawLines = splitLines(block[2] ?? '')
+  let cut = rawLines.length
+  while (cut > 0 && isFooterLine(rawLines[cut - 1] ?? '')) cut--
+  const footer = stripBlankEdges(rawLines.slice(cut))
+  const bodyLines = rawLines.slice(0, cut)
+
+  // Una subseccion repetida se fusiona en la posicion de su primera aparicion.
   const existing = new Map<string, string[]>()
   const order: string[] = []
   let preamble: string[] = []
   let current: string | null = null
   let currentLines: string[] = []
   const close = (): void => {
-    if (current === null) preamble = currentLines
-    else existing.set(current, currentLines)
+    const lines = stripBlankEdges(currentLines)
+    if (current === null) preamble = lines
+    else if (existing.has(current)) existing.get(current)?.push(...lines)
+    else {
+      order.push(current)
+      existing.set(current, lines)
+    }
   }
-  for (const line of splitLines(block[2] ?? '')) {
+  for (const line of bodyLines) {
     const name = SUBSECTION.exec(line)?.[1]
     if (name === undefined) {
       currentLines.push(line)
@@ -96,13 +114,9 @@ export function consolidateChangelogFragments(repoRoot: string): string | null {
     }
     close()
     current = name
-    order.push(name)
     currentLines = []
   }
   close()
-
-  preamble = stripBlankEdges(preamble)
-  for (const [name, lines] of existing) existing.set(name, stripBlankEdges(lines))
 
   for (const category of CATEGORIES) {
     if (buckets[category].length === 0) continue
@@ -117,9 +131,11 @@ export function consolidateChangelogFragments(repoRoot: string): string | null {
   const lines = ['']
   if (preamble.length > 0) lines.push(...preamble, '')
   for (const name of order) lines.push(`### ${name}`, '', ...(existing.get(name) ?? []), '')
-  const body = `${lines.join('\n').replace(/\n+$/, '')}\n\n`
+  if (footer.length > 0) lines.push(...footer, '')
+  const tail = text.slice(block.index + block[0].length)
+  const body = `${lines.join('\n').replace(/\n+$/, '')}\n${tail === '' ? '' : '\n'}`
 
-  writeFileSync(changelogPath, text.slice(0, block.index) + header + body + text.slice(block.index + block[0].length))
+  writeFileSync(changelogPath, text.slice(0, block.index) + header + body + tail)
   for (const path of consumed) rmSync(path)
   return null
 }
