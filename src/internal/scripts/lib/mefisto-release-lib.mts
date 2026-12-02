@@ -8,6 +8,7 @@ export const UNRELEASED_BLOCK = /^(##\s*\[Unreleased\][^\n]*\n)(.*?)(?=^##\s*\[|
 
 const LINE_BREAK = /\r\n|[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029]/
 const SUBSECTION = /^###\s*([\p{L}\p{N}_]+)/u
+const LINK_DEF = /^\[[^\]]+\]:\s+\S/
 const CATEGORY_HEADER = { added: 'Added', changed: 'Changed', fixed: 'Fixed', removed: 'Removed' } as const
 type Category = keyof typeof CATEGORY_HEADER
 const CATEGORIES = Object.keys(CATEGORY_HEADER) as Category[]
@@ -78,17 +79,33 @@ export function consolidateChangelogFragments(repoRoot: string): string | null {
   if (block === null) return 'ERROR: no se encontro la seccion [Unreleased]'
   const header = block[1] ?? ''
 
-  // Una subseccion repetida conserva solo las lineas de su ultima aparicion, y sale una vez por cada una.
+  // El pie de enlaces es la racha final de definiciones de enlace y lineas en blanco; se procesa
+  // aparte para reescribirla al final del bloque y que las entradas nuevas no queden por debajo de el.
+  const rawLines = splitLines(block[2] ?? '')
+  let cut = rawLines.length
+  while (cut > 0 && ((rawLines[cut - 1] ?? '').trim() === '' || LINK_DEF.test(rawLines[cut - 1] ?? ''))) cut--
+  const footer = stripBlankEdges(rawLines.slice(cut))
+  const bodyLines = rawLines.slice(0, cut)
+
+  // Una subseccion repetida se fusiona en la posicion de su primera aparicion: las lineas de cada
+  // aparicion se anexion en orden y el encabezado sale una sola vez.
   const existing = new Map<string, string[]>()
   const order: string[] = []
   let preamble: string[] = []
   let current: string | null = null
   let currentLines: string[] = []
   const close = (): void => {
-    if (current === null) preamble = currentLines
-    else existing.set(current, currentLines)
+    if (current === null) {
+      preamble = currentLines
+      return
+    }
+    if (existing.has(current)) existing.get(current)?.push(...stripBlankEdges(currentLines))
+    else {
+      order.push(current)
+      existing.set(current, stripBlankEdges(currentLines))
+    }
   }
-  for (const line of splitLines(block[2] ?? '')) {
+  for (const line of bodyLines) {
     const name = SUBSECTION.exec(line)?.[1]
     if (name === undefined) {
       currentLines.push(line)
@@ -96,7 +113,6 @@ export function consolidateChangelogFragments(repoRoot: string): string | null {
     }
     close()
     current = name
-    order.push(name)
     currentLines = []
   }
   close()
@@ -117,6 +133,7 @@ export function consolidateChangelogFragments(repoRoot: string): string | null {
   const lines = ['']
   if (preamble.length > 0) lines.push(...preamble, '')
   for (const name of order) lines.push(`### ${name}`, '', ...(existing.get(name) ?? []), '')
+  if (footer.length > 0) lines.push(...footer, '')
   const body = `${lines.join('\n').replace(/\n+$/, '')}\n\n`
 
   writeFileSync(changelogPath, text.slice(0, block.index) + header + body + text.slice(block.index + block[0].length))

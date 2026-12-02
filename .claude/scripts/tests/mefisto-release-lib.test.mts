@@ -177,6 +177,130 @@ Nota manual suelta, sin subseccion.
     assert.equal(consolidateChangelogFragments(root), 'ERROR: no se encontro la seccion [Unreleased]')
     assert.ok(existsSync(join(root, 'changelog.d', '1.added.md')))
   })
+
+  test('una categoria repetida se fusiona en la posicion de su primera aparicion', () => {
+    const root = tree({
+      'CHANGELOG.md': `# Changelog
+
+## [Unreleased]
+
+### Fixed
+
+- fix A
+
+### Added
+
+- add X
+
+### Fixed
+
+- fix B
+
+## [0.1.0] - 2026-01-01
+
+### Added
+
+- inicial
+`,
+      'changelog.d/9.fixed.md': '- fix nuevo\n',
+    })
+    assert.equal(consolidateChangelogFragments(root), null)
+    assert.equal(
+      read(root, 'CHANGELOG.md'),
+      `# Changelog
+
+## [Unreleased]
+
+### Fixed
+
+- fix A
+- fix B
+- fix nuevo
+
+### Added
+
+- add X
+
+## [0.1.0] - 2026-01-01
+
+### Added
+
+- inicial
+`,
+    )
+    assert.deepEqual(readdirSync(join(root, 'changelog.d')), [])
+  })
+
+  test('el pie de enlaces al final del archivo se conserva despues de las subsecciones', () => {
+    const root = tree({
+      'CHANGELOG.md': `# Changelog
+
+## [Unreleased]
+
+### Fixed
+
+- fix A
+
+[Unreleased]: https://x/compare/v0.1.0...HEAD
+`,
+      'changelog.d/9.fixed.md': '- fix nuevo\n',
+    })
+    assert.equal(consolidateChangelogFragments(root), null)
+    assert.equal(
+      read(root, 'CHANGELOG.md'),
+      `# Changelog
+
+## [Unreleased]
+
+### Fixed
+
+- fix A
+- fix nuevo
+
+[Unreleased]: https://x/compare/v0.1.0...HEAD
+
+`,
+    )
+  })
+
+  test('la fusion no deduplica entradas: una entrada repetida se conserva', () => {
+    const root = tree({
+      'CHANGELOG.md': `# Changelog
+
+## [Unreleased]
+
+### Added
+
+- misma entrada
+
+## [0.1.0] - 2026-01-01
+
+### Added
+
+- inicial
+`,
+      'changelog.d/1.added.md': '- misma entrada\n',
+    })
+    assert.equal(consolidateChangelogFragments(root), null)
+    assert.equal(
+      read(root, 'CHANGELOG.md'),
+      `# Changelog
+
+## [Unreleased]
+
+### Added
+
+- misma entrada
+- misma entrada
+
+## [0.1.0] - 2026-01-01
+
+### Added
+
+- inicial
+`,
+    )
+  })
 })
 
 describe('consolidateAdrIndexFragments', () => {
