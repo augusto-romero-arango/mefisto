@@ -13,7 +13,7 @@ El mantenedor tiene varios modelos locales instalados (p. ej. Qwen) y quiere que
 Claude Code puede apuntar a otro proveedor con `ANTHROPIC_BASE_URL` mas una credencial, o en una sola invocacion con `--settings <archivo>`, cuyo bloque `env` las trae [1][2]. Hoy eso no encaja con Mefisto por tres razones:
 
 - **MEF-ADR-0049 separa runtime, proveedor y modelo, pero el proveedor es implicito** (el login del runtime): `--models agente=modelo` solo cambia el modelo, no el endpoint.
-- **El entorno se hereda hasta el proceso del agente** (el lanzador desacoplado solo retira `MEFISTO_UI` y `HERDR_*`). Exportar `ANTHROPIC_BASE_URL` manda la corrida **entera** a un proveedor, no un stage, y los alias `haiku`/`sonnet`/`opus` de la tabla por defecto fallan ahi.
+- **El entorno se hereda hasta el proceso del agente** (el lanzador desacoplado, `detachedEnv` de `scripts/lib/launcher.mts`, solo retira `MEFISTO_UI` y `HERDR_*`). Exportar `ANTHROPIC_BASE_URL` manda la corrida **entera** a un proveedor, no un stage, y los alias `haiku`/`sonnet`/`opus` de la tabla por defecto fallan ahi.
 - **MEF-ADR-0051 trata `PROVIDER_UNAVAILABLE` con reintento corto y hold de hasta 6 h**: correcto para Anthropic, que no tiene alternativa, e incorrecto para un proveedor alterno que si la tiene -- el default.
 
 Anthropic no da soporte a enrutar Claude Code a modelos no-Claude mediante un gateway [3]. Este ADR lo registra como **riesgo aceptado** (Consecuencias): es opt-in del usuario y siempre hay fallback.
@@ -58,7 +58,7 @@ La forma ya anticipada por el placeholder `<provider/model>` de `src/runtime/con
 
 - El **proveedor** es el texto anterior a la primera `/`; el resto es el modelo tal como lo conoce ese proveedor (`omlx/mlx-community/Qwen3.8-27B-8bit` -> proveedor `omlx`, modelo `mlx-community/Qwen3.8-27B-8bit`).
 - Un modelo **sin `/`** va al proveedor por defecto del runtime, como hoy.
-- Un modelo de un proveedor por defecto que contenga `/` en su propio id no es expresable sin prefijo (Consecuencias negativas).
+- Un id del proveedor por defecto que contenga `/` (p. ej. el ARN de un *application inference profile* de Bedrock [4]) se lee como `proveedor/modelo` y, sin ese proveedor declarado, cae al default con aviso (decision 6) en vez de llegar al runtime (Consecuencias negativas).
 
 ### 3. El default de fallback es lo que el stage usaria sin la asignacion alterna
 
@@ -78,7 +78,7 @@ Antes de lanzar un stage con proveedor alterno, el nucleo hace un ping corto **v
 En un stage que corre en proveedor alterno, un fallo de API del proveedor -- `PROVIDER_UNAVAILABLE` (5xx) o `API_ERROR_CLIENT` (4xx y errores de conexion sin status, como `ECONNREFUSED`) -- **no entra al reintento corto ni al hold de MEF-ADR-0051**: el pipeline **reanuda la misma sesion** (`--resume`) con el modelo default de la decision 3 y **sin** la configuracion del proveedor alterno.
 
 - Respaldado por la prueba de concepto: `--resume` de una sesion iniciada en Qwen con `--model sonnet` y sin `--settings` funciono y uso el contexto previo; los bloques de thinking sin firma no la rompen.
-- `STREAM_CUT`, `TIMEOUT` y las senales (`SIGNAL_MID_FLIGHT`, `SIGNAL_POST_SUCCESS`) **conservan su trato de MEF-ADR-0051**: causa desconocida o parada externa, no un proveedor que dice no estar disponible. `RATE_LIMIT` tampoco cambia (es una ventana de Anthropic, no del proveedor alterno).
+- `STREAM_CUT`, `TIMEOUT` y las senales (`SIGNAL_MID_FLIGHT`, `SIGNAL_POST_SUCCESS`) **conservan su trato de MEF-ADR-0051**: causa desconocida o parada externa, no un proveedor que dice no estar disponible. `RATE_LIMIT` tampoco cambia: el adaptador solo lo emite ante un `rate_limit_event` de la ventana de uso de la cuenta (`runtime-claude.mts`), y un 429 del proveedor alterno sin ese evento llega como `api_error`, es decir `API_ERROR_CLIENT`, que si entra en esta decision.
 - **No cambia la clasificacion del adaptador**: `ECONNREFUSED` sigue llegando como `api_error`; el cambio es solo el trato del pipeline cuando el stage esta en proveedor alterno.
 - Tras la caida el stage corre en el proveedor por defecto, asi que desde ahi rige MEF-ADR-0051 sin excepcion. Si la sesion no se puede reanudar (sin `session_id` o runtime sin `supportsResume`), degrada como los casos (a) y (b) de MEF-ADR-0051 decision 4: el stage corre desde cero con el default.
 
@@ -98,7 +98,7 @@ en `events.log`, para que quede visible que el stage no corrio donde se pidio.
 
 ### 8. El mecanismo vive en el nucleo comun
 
-La resolucion `proveedor/modelo`, la sonda y el reintento en el default viven en `src/runtime/` (MEF-ADR-0053), consumidos igual por los pipelines internos y los publicados (MEF-ADR-0019). Un runtime sin la capacidad de apuntar a otro proveedor por invocacion no declara `providers` y ve siempre el default, sin romper (default seguro de MEF-ADR-0050).
+La resolucion `proveedor/modelo`, la sonda y el reintento en el default viven en `src/runtime/` (MEF-ADR-0053), consumidos igual por los pipelines internos y los publicados (MEF-ADR-0019). El adaptador de un runtime sin la capacidad de apuntar a otro proveedor por invocacion ignora `providers`: toda asignacion alterna cae al default con aviso (decision 6), sin romper (default seguro de MEF-ADR-0050).
 
 ## Alternativas consideradas
 
@@ -130,8 +130,8 @@ La resolucion `proveedor/modelo`, la sonda y el reintento en el default viven en
 ### Negativas
 
 - **Riesgo aceptado: Anthropic no da soporte a enrutar Claude Code a modelos no-Claude via gateway** [3]. Un proveedor alterno puede romperse con una actualizacion del CLI sin que Anthropic lo atienda; se acepta porque es opt-in del usuario y siempre hay fallback.
-- **La sonda cuesta hasta 180 s por stage cuando el proveedor esta caido sin rechazar la conexion**, y consume un modelo local ya cargado en memoria.
-- **Un modelo del proveedor por defecto con `/` en su id no es expresable sin prefijo** (decision 2). Hoy ningun alias o id del proveedor por defecto lo requiere.
+- **La sonda cuesta 180 s por stage cuando el proveedor esta caido**, aunque rechace la conexion: el CLI agota su backoff (186 s medidos con `ECONNREFUSED`) despues de que vence la sonda. Con el proveedor arriba, el ping paga ademas la carga en frio del modelo (34 s medidos).
+- **Un id del proveedor por defecto con `/` deja de ser asignable desde `--models` o `models.json`** (decision 2): los alias de la tabla por defecto del adaptador no la llevan, pero el ARN de un *application inference profile* de Bedrock si [4]. Quien lo use puede mapear un alias a ese ARN en la configuracion del propio runtime [4] y asignar el alias.
 - **El modelo alterno puede hacer un trabajo peor**: el gate de revision sigue siendo el reviewer; elegir un modelo local para `writer` es decision del usuario.
 - **Una sesion iniciada en otro proveedor se reanuda en Anthropic con bloques de thinking sin firma**: funciono en la prueba de concepto con un solo proveedor y un runtime (Claude Code 2.1.334); una version futura podria exigir la firma, y entonces el fallback degradaria a correr desde cero.
 
@@ -140,6 +140,7 @@ La resolucion `proveedor/modelo`, la sonda y el reintento en el default viven en
 - **[1]** Claude Code Docs, "CLI reference" -- `--settings`: ruta a un JSON o JSON inline; *"Values you set here override the same keys in your `settings.json` files for this session"*. Verificado (fetch HTTP, 2026-12-01). https://code.claude.com/docs/en/cli-reference
 - **[2]** Claude Code Docs, "Connect Claude Code to an LLM gateway" -- `ANTHROPIC_BASE_URL` y credencial, tambien en el bloque `env` de un settings; *"When both a shell export and a settings-file `env` block set the same variable, the settings-file value applies"*. Verificado (fetch HTTP, 2026-12-01). https://code.claude.com/docs/en/llm-gateway-connect
 - **[3]** Claude Code Docs, "LLM gateway" -- *"doesn't support routing Claude Code to non-Claude models through any gateway"*. Verificado (fetch HTTP, 2026-12-01). https://code.claude.com/docs/en/llm-gateway
+- **[4]** Claude Code Docs, "Claude Code on Amazon Bedrock" -- *"Using application inference profile ARN"*: `ANTHROPIC_MODEL='arn:aws:bedrock:us-east-2:your-account-id:application-inference-profile/your-model-id'`. Verificado (fetch HTTP, 2026-12-01). https://code.claude.com/docs/en/amazon-bedrock
 - Ollama: https://docs.ollama.com/integrations/claude-code · oMLX: https://github.com/jundot/omlx
 - MEF-ADR-0049 (runtime/proveedor/modelo): se enmienda la seccion 4; la decision 1 (custodia en el runtime) sustenta la decision 1 de este ADR.
 - MEF-ADR-0051 (resiliencia): se enmienda la seccion 1; la seccion 4 (reanudacion y degradacion) sustenta la decision 5.
