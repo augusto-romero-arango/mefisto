@@ -89,3 +89,8 @@ export function agentEventsResetsAt(eventsFile: string): string {
 export function agentEventsSessionId(eventsFile: string): string {
   return terminalText(eventsFile, (terminal) => get(terminal, 'session_id'))
 }
+
+/** `true` si el intento trae `model.fallback`: el runner sondeo al proveedor alterno y corrio con el fallback. */
+export function agentEventsModelFallback(eventsFile: string): boolean {
+  return neutralEvents(eventsFile).some((event) => get(event, 'type') === 'model.fallback')
+}

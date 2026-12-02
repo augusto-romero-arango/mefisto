@@ -423,6 +423,25 @@ describe('modelos y effort por stage', () => {
     assert.match(eventsLog(repo), /\] MODELS: writer=modelo-w, revieweer=typo\n.*\] MODELS: writer -> modelo-w \(override --models\)\n.*\] MODELS: reviewer -> <heredado> \(perfil deep\)\n/)
   })
 
+  test('proveedor sin declarar: el stage corre con el default y deja la linea FALLBACK', async () => {
+    const repo = mefisto()
+    const run = await runMefistoTooling(repo, ['42', '--variant', 'prov', '--models', 'writer=omlx/modelo-local'], {
+      guion: [WRITER, REVIEWER],
+      env: { GUION_DEFAULT_MODEL: 'modelo-defecto' },
+    })
+    assert.equal(run.code, 0, run.err)
+    assert.deepEqual(
+      guionCalls(repo).map((call) => call.model),
+      ['modelo-defecto', 'modelo-defecto'],
+    )
+    assert.match(
+      eventsLog(repo),
+      /\] FALLBACK: mefisto-writer modelo-local -> modelo-defecto \(proveedor 'omlx' no declarado en guion\.providers\)\n/,
+    )
+    assert.match(out(run), /\] Invocando writer \(modelo solicitado: omlx\/modelo-local; efectivo: modelo-defecto, fallback\)\.\.\.\n/)
+    assert.match(out(run), /\n  Fallback: SI -- cayo al modelo default: writer \(comparacion contaminada\)\n/)
+  })
+
   test('el effort de fabrica de cada agente pasa al runner con el mapping local', async () => {
     const repo = mefisto()
     writeFiles(repo.root, {
@@ -750,7 +769,7 @@ describe('modo variante', () => {
     assert.match(eventsLog(repo), /\] VARIANT: exp-a\n/)
     assert.ok(
       out(run).endsWith(
-        `\n=== Pipeline mefisto-tooling (variante 'exp-a') completado ===\n\n  Commits: 2\n  Rama:    ${VARIANT_BRANCH}\n  Estado:  LOCAL -- sin push, sin PR, sin comentario al issue (modo variante)\n  Log:     ${logs(repo, /-exp-a\.log$/)[0]}\n\nSi esta variante gana la comparacion, promuevela a mano:\n  git -C ${repo.root} push -u origin ${VARIANT_BRANCH}\n  gh pr create --base main --head ${VARIANT_BRANCH} --title "Agregar script de CI" --body "Closes #42"\nO relanza el pipeline sin --variant para que una corrida normal abra el PR.\n\n`,
+        `\n=== Pipeline mefisto-tooling (variante 'exp-a') completado ===\n\n  Commits: 2\n  Rama:    ${VARIANT_BRANCH}\n  Estado:  LOCAL -- sin push, sin PR, sin comentario al issue (modo variante)\n  Log:     ${logs(repo, /-exp-a\.log$/)[0]}\n  Fallback: no -- ningun stage cayo al modelo default\n\nSi esta variante gana la comparacion, promuevela a mano:\n  git -C ${repo.root} push -u origin ${VARIANT_BRANCH}\n  gh pr create --base main --head ${VARIANT_BRANCH} --title "Agregar script de CI" --body "Closes #42"\nO relanza el pipeline sin --variant para que una corrida normal abra el PR.\n\n`,
       ),
     )
   })
