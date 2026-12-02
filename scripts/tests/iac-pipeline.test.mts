@@ -529,6 +529,17 @@ describe('modelos y effort', () => {
     assert.deepEqual(run.double.calls.map((args) => flag(args, '--model')), ['m-balanced', 'm-deep'])
   })
 
+  test('[CA-2] un perfil con un proveedor no declarado no pasa proveedor/modelo crudo: cae al default con FALLBACK', async () => {
+    const repo = consumer({ '.mefisto/models.json': JSON.stringify({ guion: { profiles: { balanced: 'omlx/Qwen', deep: 'omlx/Qwen' } } }) })
+    const run = runDouble(repo, ['42'], [WRITER, REVIEWER])
+    await run
+    for (const args of run.double.calls) {
+      assert.equal(args.includes('--model'), false, 'el fallback hereda el modelo')
+      assert.equal(args.includes('--provider-config'), false)
+    }
+    assert.match(eventsLog(repo), /\] FALLBACK: infra-writer omlx\/Qwen -> <heredado> \(proveedor 'omlx' no declarado en guion\.providers\)\n/)
+  })
+
   test('un mapping invalido aborta antes de descargar el issue', async () => {
     const repo = consumer({ '.mefisto/models.json': '{"guion": {"profiles": {"enorme": "x"}}}' })
     const run = await runIac(repo, ['42'])

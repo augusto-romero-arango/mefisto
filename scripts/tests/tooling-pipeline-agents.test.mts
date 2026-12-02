@@ -2,7 +2,7 @@
 // rescate de trabajo, reintento por denegaciones, espera (hold) y reanudacion de sesion.
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
@@ -446,5 +446,34 @@ describe('espera (hold) y reanudacion de sesion', () => {
     assert.equal(run.code, 0, text(run))
     assert.match(eventsLog(repo), /\]\[hold\] PROVIDER_UNAVAILABLE: esperando, proxima sonda /)
     assert.match(readFileSync(String(history(repo)[0]?.log), 'utf8'), /reviewer completado en \d+s\n/)
+  })
+})
+
+describe('proveedor alterno por stage (MEF-ADR-0058)', () => {
+  const PROVIDER_MAPPING = { guion: { profiles: { balanced: 'omlx/Qwen', deep: 'omlx/Qwen' } } }
+
+  test('[CA-2] un perfil con un proveedor no declarado no pasa proveedor/modelo crudo: el stage corre con el default', async () => {
+    const repo = consumer({ '.mefisto/models.json': JSON.stringify(PROVIDER_MAPPING) })
+    const { run, double } = await runDouble(repo, [WRITER, REVIEWER], { env: { GUION_DEFAULT_MODEL: 'modelo-del-adaptador' } })
+    assert.equal(run.code, 0, text(run))
+    assert.deepEqual(double.calls.map((args) => argOf(args, '--model')), ['modelo-del-adaptador', 'modelo-del-adaptador'])
+    for (const args of double.calls) assert.equal(args.includes('--provider-config'), false)
+    assert.match(eventsLog(repo), /\] FALLBACK: tooling-writer omlx\/Qwen -> modelo-del-adaptador \(proveedor 'omlx' no declarado en guion\.providers\)\n/)
+    assert.match(text(run), /Invocando writer \(modelo solicitado: omlx\/Qwen; efectivo: modelo-del-adaptador, fallback\)\.\.\./)
+  })
+
+  test('[CA-2][CA-5] con proveedor declarado y --models pasa el modelo nativo, --provider-config y --fallback-model', async () => {
+    const settings = join(work, 'omlx-settings.json')
+    writeFileSync(settings, '{}\n')
+    const mapping = { guion: { providers: { omlx: { settings } } } }
+    const repo = consumer({ '.mefisto/models.json': JSON.stringify(mapping) })
+    const { run, double } = await runDouble(repo, [WRITER, REVIEWER], { env: { GUION_DEFAULT_MODEL: 'modelo-del-adaptador' } }, ['42', '--models', 'writer=omlx/Qwen'])
+    assert.equal(run.code, 0, text(run))
+    const [writer, reviewer] = double.calls
+    assert.equal(argOf(writer, '--model'), 'Qwen')
+    assert.equal(argOf(writer, '--provider-config'), settings)
+    assert.equal(argOf(writer, '--fallback-model'), 'modelo-del-adaptador')
+    assert.equal(reviewer?.includes('--provider-config'), false)
+    assert.match(eventsLog(repo), /\] MODELS: writer runtime=guion perfil=balanced solicitado='omlx\/Qwen' resuelto='omlx\/Qwen' \(override --models\) proveedor=omlx efectivo='Qwen' fallback='modelo-del-adaptador'\n/)
   })
 })

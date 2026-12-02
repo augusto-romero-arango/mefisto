@@ -31,6 +31,33 @@ En Claude Code la conversacion usa el `effort` de fabrica del frontmatter. El
 ajuste local de `.mefisto/models.json` rige solo en pipelines;
 `CLAUDE_CODE_EFFORT_LEVEL` es la unica via en conversaciones y es global.
 
+### Proveedores alternos por stage
+
+Un stage de un pipeline puede correr con un modelo de otro proveedor (MEF-ADR-0058). El
+consumidor declara el proveedor en `.mefisto/models.json` y asigna `proveedor/modelo` a un stage
+con `--models` (solo `/implement` y `/tooling`) o, de forma persistente, en `profiles` y `agents`
+de ese mapping (los cinco pipelines: `tdd`, `tooling`, `iac`, `scaffold` y `pr-sync`):
+
+```json
+{
+  "<runtime-id>": {
+    "providers": { "<proveedor>": { "settings": "<ruta-absoluta-o-~/ruta>" } },
+    "profiles": { "balanced": "<proveedor>/<modelo>" }
+  }
+}
+```
+
+- `providers.<nombre>.settings` es la ruta absoluta (o `~/...`) de un archivo de settings del
+  runtime; Mefisto no lo abre, solo comprueba que existe y lo pasa al runner.
+- **Fallback**: si el proveedor no esta declarado, su archivo no existe, la sonda previa falla o
+  el proveedor cae a mitad del stage (`PROVIDER_UNAVAILABLE` o `API_ERROR_CLIENT`), el stage corre
+  con el modelo default (el que habria usado sin la asignacion alterna), reanudando la sesion
+  cuando puede, sin espera (hold). Cada caida deja `FALLBACK: <agente> <solicitado> -> <default>
+  (<motivo>)` en `events.log`. El cambio es de una sola via.
+- **Advertencia**: Anthropic no da soporte a enrutar Claude Code a modelos que no son Claude. Un
+  proveedor alterno puede dejar de funcionar con una actualizacion del CLI; es opt-in y siempre
+  hay fallback.
+
 Las capacidades son intenciones cerradas: `read`, `edit`, `shell`, `web`,
 `skill`, `task`. Este es el mapping que los adaptadores deben materializar;
 cualquier tool o permiso no derivado queda denegado:

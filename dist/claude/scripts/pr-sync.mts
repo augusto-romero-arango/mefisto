@@ -18,7 +18,6 @@ import { closeSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, s
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
-import { resolveModel } from '../src/runtime/lib/mefisto-models.mts'
 import { resolveRuntime, runtimeLibDir } from '../src/runtime/lib/mefisto-runtime.mts'
 import { rawField } from './lib/azure-cli.mts'
 import type { Run } from './lib/azure-cli.mts'
@@ -38,7 +37,7 @@ import { localIsoSeconds, noHold, runStamp, statusIsActive } from './lib/pipelin
 import type { HoldState } from './lib/pipeline/pipeline-status.mts'
 import { mergePrWithRetry, orEcho, rawFieldOr, unblockDependentIssues } from './lib/pipeline/pr-sync-github.mts'
 import type { PrSyncGithubTools } from './lib/pipeline/pr-sync-github.mts'
-import { resolvePipelineAgentEffort } from './lib/pipeline/stage-models.mts'
+import { describeStageModel, resolvePipelineAgentEffort, resolveStageModelPlan } from './lib/pipeline/stage-models.mts'
 import { runTestsProjects } from './lib/pipeline/test-results.mts'
 import type { DotnetResult, RunDotnet } from './lib/pipeline/test-results.mts'
 import { statePath } from './lib/state.mts'
@@ -232,8 +231,14 @@ function sortNumeric(lines: readonly string[]): string[] {
 
 export interface PrSyncAgentContext {
   runtime: string
-  /** Vacio hereda el modelo. */
+  /** Modelo del primer intento; vacio hereda. */
   model: string
+  /** Configuracion del proveedor alterno; vacio o ausente si el stage no lo usa. */
+  providerConfig?: string
+  /** Modelo default al que cae un stage con proveedor alterno. */
+  fallbackModel?: string
+  /** Modelo tal como se pidio (`proveedor/modelo`). */
+  requestedModel?: string
   /** Vacio hereda el effort. */
   effort: string
   /** Donde quedan la salida del runner y el JSONL de cada intento. */
@@ -272,7 +277,18 @@ export async function runPrSyncAgent(
   ctx.setHold(noHold())
 
   const launch: LaunchRunner = (args, outputFile) => {
-    log.log(`Invocando ${agent} (modelo: ${ctx.model.length > 0 ? ctx.model : '<heredado>'})...`)
+    // Tras caer al fallback el intento ya no lleva `--provider-config`: la linea debe nombrar el fallback.
+    const onFallback = (ctx.providerConfig ?? '').length > 0 && !args.includes('--provider-config')
+    log.log(
+      `Invocando ${agent} (${describeStageModel({
+        requested: ctx.requestedModel ?? ctx.model,
+        effective: onFallback ? (ctx.fallbackModel ?? '') : ctx.model,
+        provider: '',
+        providerConfig: onFallback ? '' : (ctx.providerConfig ?? ''),
+        fallback: ctx.fallbackModel ?? '',
+        startedOnFallback: false,
+      })})...`,
+    )
     return ctx.launchRunner(args, outputFile)
   }
   let ceilingReached = false
@@ -297,6 +313,12 @@ export async function runPrSyncAgent(
       case 'resume-unsupported':
         log.warn(`${agent}: runtime sin capacidad de reanudación; la sonda inicia de cero`)
         break
+      case 'fallback':
+        log.warn(`${agent}: ${event.failureType} con proveedor alterno -- cambiando al modelo de fallback`)
+        break
+      case 'fallback-probed':
+        log.warn(`${agent}: el proveedor alterno no paso la sonda -- el stage sigue con el modelo de fallback`)
+        break
       default:
         break
     }
@@ -315,6 +337,9 @@ export async function runPrSyncAgent(
       eventsFile: (attempt) => `${logBase}-attempt-${attempt}.events.jsonl`,
       runnerOutput,
       model: ctx.model,
+      ...(ctx.providerConfig === undefined ? {} : { providerConfig: ctx.providerConfig }),
+      ...(ctx.fallbackModel === undefined ? {} : { fallbackModel: ctx.fallbackModel }),
+      ...(ctx.requestedModel === undefined ? {} : { requestedModel: ctx.requestedModel }),
       effort: ctx.effort,
       eventsLog: ctx.eventsLog,
     },
@@ -503,11 +528,21 @@ export async function prSync(deps: PrSyncDeps): Promise<number> {
 
     // El mapping del consumidor gana sobre el default del adaptador; vacio hereda (sin --model).
     const consumerModelsFile = join(repoRoot, '.mefisto', 'models.json')
-    const model = await resolveModel({ runtime, agentId: 'implementer', profile: 'balanced', mappingFile: consumerModelsFile, env })
-    if ('error' in model) {
-      fatal(`No se pudo resolver el modelo de implementer (perfil balanced): ${model.error.length > 0 ? model.error : 'motivo desconocido'}`)
+    const modelResolution = await resolveStageModelPlan({
+      key: 'implementer',
+      agentId: 'implementer',
+      profile: 'balanced',
+      runtime,
+      mappingFile: consumerModelsFile,
+      eventsLog,
+      env,
+      now: now(),
+    })
+    if ('error' in modelResolution) {
+      fatal(`No se pudo resolver el modelo de implementer (perfil balanced): ${modelResolution.error}`)
       return 1
     }
+    const model = modelResolution.plan
     const effort = await resolvePipelineAgentEffort({
       key: 'implementer',
       agentId: 'implementer',
@@ -554,7 +589,10 @@ export async function prSync(deps: PrSyncDeps): Promise<number> {
     const runAgent = (label: string, prompt: string, worktree: string): Promise<boolean> =>
       runPrSyncAgent(label, 'implementer', prompt, worktree, {
         runtime,
-        model: model.model,
+        model: model.effective,
+        providerConfig: model.providerConfig,
+        fallbackModel: model.fallback,
+        requestedModel: model.requested,
         effort: effort.effort,
         logDir,
         timestamp,

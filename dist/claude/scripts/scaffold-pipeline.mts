@@ -17,7 +17,6 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import { resolveModel } from '../src/runtime/lib/mefisto-models.mts'
 import { resolveRuntime, runtimeLibDir } from '../src/runtime/lib/mefisto-runtime.mts'
 import type { Run } from './lib/azure-cli.mts'
 import { CliError, COLOR, capture, commandExists, isEntryPoint } from './lib/cli.mts'
@@ -37,7 +36,7 @@ import { jsonText, localIsoSeconds, runStamp } from './lib/pipeline/pipeline-sta
 import { PIPELINE_OWN_WRITES, autoCommitIfNeeded, createWorktree, hasPendingChanges, removeWorktree } from './lib/pipeline/pipeline-worktree.mts'
 import { findOpenPrForBranch } from './lib/pipeline/pull-requests.mts'
 import { OTEL_PIN_CANONICO, checkOtelPin } from './lib/pipeline/scaffold-otel-pins.mts'
-import { resolvePipelineAgentEffort } from './lib/pipeline/stage-models.mts'
+import { describeStageModel, resolvePipelineAgentEffort, resolveStageModelPlan } from './lib/pipeline/stage-models.mts'
 import { renderWarningRemnantsSection } from './lib/pipeline/warning-remnants.mts'
 import { statePath } from './lib/state.mts'
 
@@ -461,16 +460,21 @@ export async function scaffoldPipeline(deps: ScaffoldPipelineDeps): Promise<numb
     const wt = worktree
 
     // --- Modelo neutral: el mapping del consumidor gana por clave exacta; sin el decide el adaptador o se hereda ---
-    const resolvedModel = await resolveModel({ runtime, agentId: AGENT, profile: 'balanced', mappingFile: consumerModelsFile, env })
-    if ('error' in resolvedModel) {
-      abort(`No se pudo resolver el modelo de ${AGENT} (perfil balanced): ${resolvedModel.error.length > 0 ? resolvedModel.error : 'motivo desconocido'}`)
-    }
-    const model = resolvedModel.model
-    const shownModel = model.length > 0 ? model : '<heredado>'
-    eventLine(`MODELS: ${AGENT} runtime=${runtime} perfil=balanced solicitado=<automatico> resuelto='${shownModel}'`)
+    const resolvedModel = await resolveStageModelPlan({
+      key: AGENT,
+      agentId: AGENT,
+      profile: 'balanced',
+      runtime,
+      mappingFile: consumerModelsFile,
+      eventsLog,
+      env,
+      now: now(),
+    })
+    if ('error' in resolvedModel) abort(`No se pudo resolver el modelo de ${AGENT} (perfil balanced): ${resolvedModel.error}`)
+    const model = resolvedModel.plan
 
     // --- domain-scaffolder ---
-    log.header(`Invocando ${AGENT} (modelo: ${shownModel})...`)
+    log.header(`Invocando ${AGENT} (${describeStageModel(model)})...`)
     eventLine(`=== SCAFFOLD: ${AGENT} para '${domain}' ===`)
 
     const launchRunner =
@@ -505,6 +509,12 @@ export async function scaffoldPipeline(deps: ScaffoldPipelineDeps): Promise<numb
         case 'resume-unsupported':
           log.warn(`${AGENT}: runtime sin capacidad de reanudacion; la sonda inicia de cero`)
           break
+        case 'fallback':
+          log.warn(`${AGENT}: ${event.failureType} con proveedor alterno -- cambiando al modelo de fallback`)
+          break
+        case 'fallback-probed':
+          log.warn(`${AGENT}: el proveedor alterno no paso la sonda -- el stage sigue con el modelo de fallback`)
+          break
         default:
           break
       }
@@ -523,7 +533,10 @@ export async function scaffoldPipeline(deps: ScaffoldPipelineDeps): Promise<numb
         stageLog: agentLog,
         runnerOutput: () => join(tmpDir, 'scaffold.runner.log'),
         extraArgs: ['--events-log', eventsLog, '--redact-observability', '--timeout', AGENT_TIMEOUT_SECONDS],
-        model,
+        model: model.effective,
+        providerConfig: model.providerConfig,
+        fallbackModel: model.fallback,
+        requestedModel: model.requested,
         effort,
         eventsLog,
       },

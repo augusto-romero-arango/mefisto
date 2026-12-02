@@ -6,12 +6,14 @@ import { after, before, describe, test } from 'node:test'
 
 import {
   PIPELINE_AGENT_EFFORT_LEVELS,
+  describeStageModel,
   formatStageModelsForLog,
   parseStageModels,
   pipelineAgentEffortLevel,
   resolveDeclaredAgentModel,
   resolvePipelineAgentEffort,
   resolveStageModel,
+  resolveStageModelPlan,
 } from '../lib/pipeline/stage-models.mts'
 import type { StageModels } from '../lib/pipeline/stage-models.mts'
 
@@ -318,4 +320,102 @@ test('[10] formatStageModelsForLog: vacio sin mapa, una linea con el', () => {
   assert.equal(formatStageModelsForLog(models('')), '')
   assert.equal(formatStageModelsForLog(models('reviewer=opus')), 'reviewer=opus')
   assert.equal(formatStageModelsForLog(models('writer=sonnet,reviewer=opus')), 'writer=sonnet, reviewer=opus')
+})
+
+describe('resolveStageModelPlan (MEF-ADR-0058)', () => {
+  const settings = (): string => {
+    const file = join(work, 'omlx-settings.json')
+    writeFileSync(file, '{}\n')
+    return file
+  }
+  const mappingWith = (body: object): string => {
+    const file = join(work, `mapping-${Math.random().toString(36).slice(2)}.json`)
+    writeFileSync(file, JSON.stringify({ fake: body }))
+    return file
+  }
+  const base = (overrides: Partial<Parameters<typeof resolveStageModelPlan>[0]> = {}): Parameters<typeof resolveStageModelPlan>[0] => ({
+    key: 'writer',
+    agentId: 'tooling-writer',
+    profile: 'balanced',
+    runtime: 'fake',
+    env: { MEFISTO_FAKE_DEFAULT_MODEL: 'modelo-default' },
+    libDir: RUNTIME_LIB_DIR,
+    eventsLog,
+    now: new Date(2026, 0, 1, 9, 5, 7),
+    ...overrides,
+  })
+  const resolve = async (request: Parameters<typeof resolveStageModelPlan>[0]): Promise<Awaited<ReturnType<typeof resolveStageModelPlan>>> => {
+    writeFileSync(eventsLog, '')
+    return resolveStageModelPlan(request)
+  }
+
+  test('[CA-1] un modelo sin proveedor corre directo y anota MODELS con el formato de siempre', async () => {
+    assert.deepEqual(await resolve(base()), {
+      plan: { requested: 'modelo-default', effective: 'modelo-default', provider: '', providerConfig: '', fallback: '', startedOnFallback: false },
+    })
+    assert.equal(readFileSync(eventsLog, 'utf8'), "[09:05:07] MODELS: writer runtime=fake perfil=balanced solicitado=<automatico> resuelto='modelo-default'\n")
+    assert.deepEqual(await resolve(base({ explicit: 'otro' })), {
+      plan: { requested: 'otro', effective: 'otro', provider: '', providerConfig: '', fallback: '', startedOnFallback: false },
+    })
+    assert.equal(
+      readFileSync(eventsLog, 'utf8'),
+      "[09:05:07] MODELS: writer runtime=fake perfil=balanced solicitado='otro' resuelto='otro' (override --models)\n",
+    )
+  })
+
+  test('[CA-1] proveedor declarado con archivo: solicitado, efectivo nativo, configuracion y fallback', async () => {
+    const file = settings()
+    const mappingFile = mappingWith({ providers: { omlx: { settings: file } } })
+    const resolved = await resolve(base({ mappingFile, explicit: 'omlx/Qwen' }))
+    assert.deepEqual(resolved, {
+      plan: { requested: 'omlx/Qwen', effective: 'Qwen', provider: 'omlx', providerConfig: file, fallback: 'modelo-default', startedOnFallback: false },
+    })
+    assert.equal(
+      readFileSync(eventsLog, 'utf8'),
+      `[09:05:07] MODELS: writer runtime=fake perfil=balanced solicitado='omlx/Qwen' resuelto='omlx/Qwen' (override --models) proveedor=omlx efectivo='Qwen' fallback='modelo-default'\n`,
+    )
+    assert.equal(describeStageModel('plan' in resolved ? resolved.plan : assert.fail('sin plan')), 'modelo solicitado: omlx/Qwen; efectivo: Qwen, proveedor alterno')
+  })
+
+  test('[CA-1] un perfil del mapping que apunta a un proveedor toma el fallback del siguiente nivel de la cadena', async () => {
+    const file = settings()
+    const mappingFile = mappingWith({ profiles: { balanced: 'omlx/Qwen' }, providers: { omlx: { settings: file } } })
+    const resolved = await resolve(base({ mappingFile }))
+    assert.ok('plan' in resolved)
+    assert.equal(resolved.plan.requested, 'omlx/Qwen')
+    assert.equal(resolved.plan.fallback, 'modelo-default')
+  })
+
+  test('[CA-1] proveedor no resoluble: el stage parte en el fallback y deja FALLBACK en events.log', async () => {
+    const resolved = await resolve(base({ explicit: 'omlx/Qwen', mappingFile: join(work, 'ausente.json') }))
+    assert.deepEqual(resolved, {
+      plan: { requested: 'omlx/Qwen', effective: 'modelo-default', provider: '', providerConfig: '', fallback: 'modelo-default', startedOnFallback: true },
+    })
+    assert.match(readFileSync(eventsLog, 'utf8'), /\] FALLBACK: tooling-writer omlx\/Qwen -> modelo-default \(proveedor 'omlx' no declarado en fake\.providers\)\n$/)
+    const missing = mappingWith({ providers: { omlx: { settings: join(work, 'no-existe.json') } } })
+    await resolve(base({ explicit: 'omlx/Qwen', mappingFile: missing }))
+    assert.match(readFileSync(eventsLog, 'utf8'), /FALLBACK: tooling-writer omlx\/Qwen -> modelo-default \(proveedor 'omlx': el archivo de configuracion '.*no-existe\.json' no existe/)
+    assert.equal(describeStageModel('plan' in resolved ? resolved.plan : assert.fail('sin plan')), 'modelo solicitado: omlx/Qwen; efectivo: modelo-default, fallback')
+  })
+
+  test('[CA-1] un fallback vacio se anota como <heredado>', async () => {
+    const resolved = await resolve(base({ explicit: 'omlx/Qwen', env: {} }))
+    assert.ok('plan' in resolved)
+    assert.equal(resolved.plan.fallback, '')
+    assert.match(readFileSync(eventsLog, 'utf8'), /FALLBACK: tooling-writer omlx\/Qwen -> <heredado> \(/)
+  })
+
+  test('un perfil invalido o un mapping roto fallan con su motivo, sin anotar', async () => {
+    assert.deepEqual(await resolve(base({ profile: 'enorme' })), { error: "profile: 'enorme' no esta en el vocabulario fast|balanced|deep" })
+    const broken = join(work, 'roto-modelos.json')
+    writeFileSync(broken, '{"fake":')
+    assert.deepEqual(await resolve(base({ mappingFile: broken })), { error: `${broken}: no es JSON valido` })
+    assert.equal(readFileSync(eventsLog, 'utf8'), '')
+  })
+
+  test('sin events.log no anota', async () => {
+    const { eventsLog: omitted, ...withoutLog } = base()
+    assert.ok(omitted !== undefined && omitted.length > 0)
+    assert.ok('plan' in (await resolveStageModelPlan(withoutLog)))
+  })
 })

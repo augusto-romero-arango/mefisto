@@ -2,6 +2,8 @@
 // politica comun de reintentos, espera (hold) y reanudacion de sesion (MEF-ADR-0051). Es la
 // maquina de decisiones de `run_agent` de los pipelines bash; lo que cambia entre ellos (nombres
 // de archivo, textos, metricas, que cuenta como trabajo) llega por parametros y por `onEvent`.
+// En un stage con proveedor alterno, un fallo de proveedor o de cliente cambia de inmediato al
+// modelo de fallback, sin hold y de una sola via (MEF-ADR-0058).
 
 import type { ChildProcess } from 'node:child_process'
 import { accessSync, closeSync, constants, openSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -9,13 +11,16 @@ import { constants as osConstants } from 'node:os'
 import { join } from 'node:path'
 
 import { launch } from '../cli.mts'
+import { formatFallbackLine } from '../../../src/runtime/lib/mefisto-runtime.mts'
 import {
   agentEventsCompletedSuccessfully,
   agentEventsDenials,
+  agentEventsModelFallback,
   agentEventsResetsAt,
   agentEventsSessionId,
 } from './agent-events.mts'
-import { agentFailureIsHoldable, classifyNeutralAgentFailure } from './agent-failures.mts'
+import { agentFailureFallsBackToDefault, agentFailureIsHoldable, classifyNeutralAgentFailure } from './agent-failures.mts'
+import { appendEventsLine, clockTime } from './agent-log.mts'
 import { agentHoldWait, holdLimits } from './agent-hold.mts'
 import type { HoldState } from './pipeline-status.mts'
 import { utcIsoSeconds } from './pipeline-status.mts'
@@ -147,8 +152,14 @@ export interface AgentRunRequest {
    * `--redact-observability`, `--timeout`. Cada pipeline decide cuales pasa.
    */
   extraArgs?: string[]
-  /** Vacio hereda el modelo (no se pasa `--model`). */
+  /** Modelo del primer intento (el nativo del proveedor alterno, si lo hay); vacio hereda (no se pasa `--model`). */
   model: string
+  /** Configuracion del proveedor alterno (`--provider-config`); vacio si el stage no lo usa. */
+  providerConfig?: string
+  /** Modelo default al que cae un stage con proveedor alterno (`--fallback-model`); vacio hereda. */
+  fallbackModel?: string
+  /** Modelo tal como se pidio (`proveedor/modelo`); solo nombra la linea `FALLBACK:`. */
+  requestedModel?: string
   /** Vacio hereda el effort (no se pasa `--effort`). */
   effort: string
   /** events.log de la corrida, donde se anuncia cada espera. */
@@ -189,6 +200,10 @@ export type AgentRunEvent =
   | { kind: 'resume-unsupported' }
   /** La proxima sonda reanuda `sessionId`. */
   | { kind: 'resume'; failureType: string; sessionId: string }
+  /** Caida a mitad: el stage con proveedor alterno cambia, sin hold, al modelo de fallback (MEF-ADR-0058). */
+  | { kind: 'fallback'; failureType: string }
+  /** El runner sondeo al proveedor alterno y corrio el intento con el fallback. */
+  | { kind: 'fallback-probed' }
 
 export interface AgentRunDeps {
   launchRunner: LaunchRunner
@@ -213,6 +228,8 @@ export interface AgentRunOutcome {
   eventsFile: string
   /** Denegaciones de permisos del ultimo intento. */
   denials: number
+  /** Algun intento corrio con el modelo de fallback en vez del proveedor alterno. */
+  fellBack: boolean
 }
 
 /**
@@ -246,6 +263,28 @@ export async function runAgentWithPolicy(
   let denialRetryUsed = false
   let denials = 0
   let eventsFile = ''
+  let providerActive = (request.providerConfig ?? '').length > 0
+  let currentModel = request.model
+  let fellBack = false
+
+  // Decide si el intento siguiente reanuda la sesion del que fallo o corre desde cero.
+  const chooseResume = async (attemptResume: boolean): Promise<void> => {
+    if (attemptResume && policy.resumeEvidence !== undefined && !policy.resumeEvidence()) {
+      resumeDegraded = true
+      resumeSession = ''
+      emit({ kind: 'resume-degraded' })
+    } else if (!resumeDegraded) {
+      resumeSession = agentEventsSessionId(eventsFile)
+      if (resumeSession.length === 0) {
+        emit({ kind: 'resume-no-session' })
+      } else if (!(await policy.supportsResume())) {
+        resumeSession = ''
+        emit({ kind: 'resume-unsupported' })
+      } else {
+        emit({ kind: 'resume', failureType, sessionId: resumeSession })
+      }
+    }
+  }
 
   for (;;) {
     attempt++
@@ -271,8 +310,12 @@ export async function runAgentWithPolicy(
       eventsFile,
       ...(request.extraArgs ?? []),
     ]
-    if (request.model.length > 0) args.push('--model', request.model)
+    if (currentModel.length > 0) args.push('--model', currentModel)
     if (request.effort.length > 0) args.push('--effort', request.effort)
+    if (providerActive) {
+      args.push('--provider-config', request.providerConfig ?? '')
+      if ((request.fallbackModel ?? '').length > 0) args.push('--fallback-model', request.fallbackModel ?? '')
+    }
     if (attemptResume) args.push('--resume-session', resumeSession)
 
     const attemptStart = epoch()
@@ -284,6 +327,14 @@ export async function runAgentWithPolicy(
     const stageLog = request.stageLog?.(attempt)
     if (stageLog !== undefined) deriveStageLogFromStream(eventsFile, '', stageLog)
     emit({ kind: 'attempt', attempt, eventsFile, exitCode, elapsedSeconds: elapsed, attemptSeconds, resumed: attemptResume })
+
+    // La sonda previa del runner ya cambio al fallback: el stage no vuelve al proveedor alterno.
+    if (providerActive && agentEventsModelFallback(eventsFile)) {
+      providerActive = false
+      currentModel = request.fallbackModel ?? ''
+      fellBack = true
+      emit({ kind: 'fallback-probed' })
+    }
 
     const reported = agentEventsDenials(eventsFile)
     denials = /^[0-9]+$/.test(reported) ? Number(reported) : 0
@@ -300,6 +351,21 @@ export async function runAgentWithPolicy(
     }
     failureType = classifyNeutralAgentFailure(exitCode, eventsFile)
     emit({ kind: 'failure', failureType, elapsedSeconds: elapsed, attemptSeconds })
+    if (providerActive && agentFailureFallsBackToDefault(failureType)) {
+      // Un servidor alterno caido no se recupera esperando: cambio de una sola via, sin hold.
+      const kind = failureType.split(' ')[0] ?? failureType
+      const fallback = request.fallbackModel ?? ''
+      appendEventsLine(
+        request.eventsLog,
+        `[${clockTime(now())}] ${formatFallbackLine(request.agentId, request.requestedModel ?? currentModel, fallback.length > 0 ? fallback : '<heredado>', `caida a mitad: ${kind}`)}`,
+      )
+      emit({ kind: 'fallback', failureType })
+      await chooseResume(attemptResume)
+      providerActive = false
+      currentModel = fallback
+      fellBack = true
+      continue
+    }
     if (!agentFailureIsHoldable(failureType)) break
 
     holdStarted ??= epoch()
@@ -330,21 +396,7 @@ export async function runAgentWithPolicy(
     holdTotal += slept
     emit({ kind: 'hold-waited', failureType, sleptSeconds: slept, holdSeconds: holdTotal })
 
-    if (attemptResume && policy.resumeEvidence !== undefined && !policy.resumeEvidence()) {
-      resumeDegraded = true
-      resumeSession = ''
-      emit({ kind: 'resume-degraded' })
-    } else if (!resumeDegraded) {
-      resumeSession = agentEventsSessionId(eventsFile)
-      if (resumeSession.length === 0) {
-        emit({ kind: 'resume-no-session' })
-      } else if (!(await policy.supportsResume())) {
-        resumeSession = ''
-        emit({ kind: 'resume-unsupported' })
-      } else {
-        emit({ kind: 'resume', failureType, sessionId: resumeSession })
-      }
-    }
+    await chooseResume(attemptResume)
   }
 
   return {
@@ -355,5 +407,6 @@ export async function runAgentWithPolicy(
     attempts: attempt,
     eventsFile,
     denials,
+    fellBack,
   }
 }
