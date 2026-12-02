@@ -6,12 +6,12 @@ import { after, before, describe, test } from 'node:test'
 
 import {
   PIPELINE_AGENT_EFFORT_LEVELS,
+  describeStageModel,
   formatStageModelsForLog,
   parseStageModels,
   pipelineAgentEffortLevel,
   resolveDeclaredAgentModel,
   resolvePipelineAgentEffort,
-  describeStageModel,
   resolveStageModel,
   resolveStageModelPlan,
 } from '../lib/pipeline/stage-models.mts'
@@ -415,7 +415,7 @@ describe('resolveStageModelPlan (MEF-ADR-0058)', () => {
 
   test('sin events.log no anota', async () => {
     const { eventsLog: omitted, ...withoutLog } = base()
-    assert.ok(omitted.length > 0)
+    assert.ok(omitted !== undefined && omitted.length > 0)
     assert.ok('plan' in (await resolveStageModelPlan(withoutLog)))
   })
 })

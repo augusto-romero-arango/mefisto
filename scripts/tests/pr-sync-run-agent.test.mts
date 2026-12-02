@@ -165,6 +165,24 @@ describe('runner neutral', () => {
   }
 })
 
+describe('proveedor alterno (MEF-ADR-0058)', () => {
+  test('una caida a mitad cambia al fallback sin hold y el intento siguiente se anuncia con el fallback', async () => {
+    const h = harness([{ exit: 1, terminal: 'api_error' }, { exit: 0, terminal: 'success' }], {
+      model: 'Qwen',
+      providerConfig: '/cfg/omlx.json',
+      fallbackModel: 'm-default',
+      requestedModel: 'omlx/Qwen',
+    })
+    assert.equal(await runPrSyncAgent('fix-pr7', 'implementer', 'p', h.worktree, h.ctx), true)
+    assert.deepEqual(h.slept, [], 'sin hold')
+    assert.equal(argOf(h.calls[0] ?? [], '--provider-config'), '/cfg/omlx.json')
+    assert.equal(argOf(h.calls[1] ?? [], '--model'), 'm-default')
+    assert.equal(h.calls[1]?.includes('--provider-config'), false)
+    assert.match(h.out(), /Invocando implementer \(modelo solicitado: omlx\/Qwen; efectivo: Qwen, proveedor alterno\)/)
+    assert.match(h.out(), /Invocando implementer \(modelo solicitado: omlx\/Qwen; efectivo: m-default, fallback\)/)
+  })
+})
+
 describe('espera (hold)', () => {
   test('rate_limit y luego exito: espera, reanuda la sesion y anuncia la espera en events.log', async () => {
     const h = harness(

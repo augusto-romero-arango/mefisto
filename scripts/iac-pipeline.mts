@@ -256,9 +256,7 @@ function nonEmpty(value: string | undefined): string | undefined {
 type AgentId = 'infra-writer' | 'infra-reviewer'
 
 interface AgentTrack {
-  /** Modelo solicitado (con `proveedor/` si lo trae); vacio hereda. */
-  model: string
-  /** Resolucion completa del modelo; `null` hasta resolver los stages. */
+  /** `null` hasta resolver los stages. */
   plan: StageModelPlan | null
   effort: string
   duration: number | null
@@ -364,8 +362,8 @@ export async function iacPipeline(deps: IacPipelineDeps): Promise<number> {
     // Identidad declarada por el paquete; se revalida contra el runtime resuelto antes de dejar evidencia.
     identityJson: harnessIdentityJson(getHarnessIdentity()),
     runtime: '',
-    writer: { model: '', plan: null, effort: '', duration: null, result: 'pending' } as AgentTrack,
-    reviewer: { model: '', plan: null, effort: '', duration: null, result: 'pending' } as AgentTrack,
+    writer: { plan: null, effort: '', duration: null, result: 'pending' } as AgentTrack,
+    reviewer: { plan: null, effort: '', duration: null, result: 'pending' } as AgentTrack,
     /** Error del aborto, con sus saltos de linea vueltos espacios. */
     error: '',
     currentStage: 'setup',
@@ -542,7 +540,6 @@ export async function iacPipeline(deps: IacPipelineDeps): Promise<number> {
       })
       if ('error' in resolved) abort(`No se pudo resolver el modelo de ${agent} (perfil ${profile}): ${resolved.error}`)
       track(agent).plan = resolved.plan
-      track(agent).model = resolved.plan.requested
     }
     for (const agent of ['infra-writer', 'infra-reviewer'] as const) {
       const effort = await resolvePipelineAgentEffort({ key: agent, agentId: agent, runtime, mappingFile: consumerModelsFile, eventsLog: run.eventsLog, env, now: now() })
@@ -672,9 +669,12 @@ de un issue ya cerrado, reabrelo primero.`)
       log.log(`Invocando ${agent} (${describeStageModel(plan)})...`)
       const summaryFile = statePath(join('summaries', `stage-${stage}-${agent}.md`), worktree)
 
+      // La reanudacion que sigue a una caida al fallback no paso por el hold.
+      let resumeAfterFallback = false
       const onEvent = (event: AgentRunEvent): void => {
         switch (event.kind) {
           case 'failure':
+            resumeAfterFallback = false
             log.log(`${agent} fallo tras ${event.elapsedSeconds}s -- tipo: ${event.failureType}`)
             eventLine(`FALLO ${agent}: ${event.failureType}`)
             break
@@ -699,10 +699,15 @@ de un issue ya cerrado, reabrelo primero.`)
             log.warn(`${agent}: runtime sin capacidad de reanudacion; la sonda inicia de cero`)
             break
           case 'resume':
-            log.warn(`${agent}: ${event.failureType} -- en espera (hold), reanudando sesion truncada...`)
+            log.warn(
+              resumeAfterFallback
+                ? `${agent}: reanudando la sesion truncada en el modelo de fallback...`
+                : `${agent}: ${event.failureType} -- en espera (hold), reanudando sesion truncada...`,
+            )
             break
           case 'fallback':
             log.warn(`${agent}: ${event.failureType} con proveedor alterno -- cambiando al modelo de fallback`)
+            resumeAfterFallback = true
             break
           case 'fallback-probed':
             log.warn(`${agent}: el proveedor alterno no paso la sonda -- el stage sigue con el modelo de fallback`)

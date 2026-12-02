@@ -71,7 +71,7 @@ import { appendCompletedHistory, buildAgentsHistoryJson, renderRunMetricsTable }
 import { changedFilesText, detectSmokeOnly, listSmokesInvokingRoutes, listSmokesInvokingTools } from './lib/pipeline/smokes.mts'
 import type { SmokeInvoker } from './lib/pipeline/smokes.mts'
 import { computeStageMetrics, deriveStageLogFromStream, enrichStageMetrics } from './lib/pipeline/stage-metrics.mts'
-import { formatStageModelsForLog, parseStageModels, resolvePipelineAgentEffort, resolveStageModel, resolveStageModelPlan, describeStageModel } from './lib/pipeline/stage-models.mts'
+import { describeStageModel, formatStageModelsForLog, parseStageModels, resolvePipelineAgentEffort, resolveStageModel, resolveStageModelPlan } from './lib/pipeline/stage-models.mts'
 import type { StageModelPlan, StageModels } from './lib/pipeline/stage-models.mts'
 import {
   COVERAGE_TABLE_HEADER,

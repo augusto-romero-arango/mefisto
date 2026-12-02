@@ -69,7 +69,7 @@ import {
 import { findOpenPrForBranch } from './lib/pipeline/pull-requests.mts'
 import { appendCompletedHistory, renderRunMetricsTable } from './lib/pipeline/run-history.mts'
 import { computeStageMetrics, enrichToolingStageMetrics } from './lib/pipeline/stage-metrics.mts'
-import { formatStageModelsForLog, parseStageModels, resolvePipelineAgentEffort, resolveStageModel, resolveStageModelPlan, describeStageModel } from './lib/pipeline/stage-models.mts'
+import { describeStageModel, formatStageModelsForLog, parseStageModels, resolvePipelineAgentEffort, resolveStageModel, resolveStageModelPlan } from './lib/pipeline/stage-models.mts'
 import type { StageModelPlan, StageModels } from './lib/pipeline/stage-models.mts'
 import { extractTestCount, runTestsProjects, testsJsonValue } from './lib/pipeline/test-results.mts'
 import type { RunDotnet } from './lib/pipeline/test-results.mts'

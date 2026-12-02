@@ -6,10 +6,10 @@ import { after, before, describe, test } from 'node:test'
 
 import { get } from '../lib/jq-values.mts'
 import {
-  agentEventsModelFallback,
   agentEventsCompletedSuccessfully,
   agentEventsDenials,
   agentEventsKind,
+  agentEventsModelFallback,
   agentEventsResetsAt,
   agentEventsSessionId,
   agentEventsValue,

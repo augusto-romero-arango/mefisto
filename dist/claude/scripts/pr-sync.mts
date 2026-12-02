@@ -277,12 +277,14 @@ export async function runPrSyncAgent(
   ctx.setHold(noHold())
 
   const launch: LaunchRunner = (args, outputFile) => {
+    // Tras caer al fallback el intento ya no lleva `--provider-config`: la linea debe nombrar el fallback.
+    const onFallback = (ctx.providerConfig ?? '').length > 0 && !args.includes('--provider-config')
     log.log(
       `Invocando ${agent} (${describeStageModel({
         requested: ctx.requestedModel ?? ctx.model,
-        effective: ctx.model,
+        effective: onFallback ? (ctx.fallbackModel ?? '') : ctx.model,
         provider: '',
-        providerConfig: ctx.providerConfig ?? '',
+        providerConfig: onFallback ? '' : (ctx.providerConfig ?? ''),
         fallback: ctx.fallbackModel ?? '',
         startedOnFallback: false,
       })})...`,
