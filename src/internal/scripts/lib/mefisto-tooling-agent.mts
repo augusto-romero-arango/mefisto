@@ -40,7 +40,7 @@ export interface StageModel {
   effective: string
   /** Ruta de la configuracion del proveedor alterno; vacio si el stage no lo usa. */
   providerConfig: string
-  /** Modelo default al que cae el stage; vacio si hereda. */
+  /** Modelo default al que cae el stage; vacio si hereda o si el stage no usa proveedor alterno. */
   fallback: string
   /** El stage ya parte en el fallback porque el proveedor alterno no se pudo honrar. */
   startedOnFallback: boolean
@@ -192,7 +192,8 @@ export async function runToolingAgent(
 
   let resumeSession = ''
   let resumeDegraded = false
-  let resumedAny = false
+  // Por que se reanudo la sesion (`hold` o `fallback`); vacio si no se reanudo. Pasa a lo sumo una vez.
+  let resumedVia = ''
 
   // Decide si el intento siguiente reanuda la sesion del que fallo o corre desde cero (CA-4a/b/c).
   const chooseResume = async (tag: string): Promise<void> => {
@@ -216,7 +217,7 @@ export async function runToolingAgent(
         event(`[${tag}][resume] ${agent}: runtime '${ctx.runtime}' sin soporte de reanudacion -- reintento sin reanudar (CA-4b)`)
       } else {
         resumeSession = candidate
-        resumedAny = true
+        resumedVia = tag
         writeFileSync(resumePromptFile, resumePrompt(stage, agent))
         log.log(`${agent}: reanudando sesion ${resumeSession} en el proximo intento (${tag})`)
         event(`[${tag}][resume] ${agent}: reanudando sesion ${resumeSession}`)
@@ -292,7 +293,7 @@ export async function runToolingAgent(
       const kind = failureType.split(' ')[0] ?? failureType
       const fallbackLabel = plan.fallback.length > 0 ? plan.fallback : inherited
       log.warn(`${agent}: ${failureType} con proveedor alterno -- cambiando al modelo de fallback (${fallbackLabel})`)
-      event(` ${formatFallbackLine(agentId, currentModel, fallbackLabel, `caida a mitad: ${kind}`)}`)
+      event(` ${formatFallbackLine(agentId, plan.requested, fallbackLabel, `caida a mitad: ${kind}`)}`)
       copyIfPresent(logStage, `${logBase}.provider.log`)
       copyIfPresent(streamFile, `${logBase}.provider.stream.jsonl`)
       copyIfPresent(eventsFile, `${logBase}.provider.events.jsonl`)
@@ -393,9 +394,11 @@ export async function runToolingAgent(
   } else {
     log.log(`${agent} completado en ${total}s`)
   }
-  if (resumedAny) {
+  if (resumedVia === 'hold') {
     log.log(`${agent}: la corrida reanudo al menos una sesion truncada por espera (hold, issue #968)`)
-    event(`[hold][resume] ${agent}: stage completado tras reanudar sesion`)
+  } else if (resumedVia === 'fallback') {
+    log.log(`${agent}: la corrida reanudo en el modelo de fallback la sesion del proveedor alterno`)
   }
-  return { seconds: total, metrics, holdSeconds: holdTotal, resumed: resumedAny, fellBack }
+  if (resumedVia.length > 0) event(`[${resumedVia}][resume] ${agent}: stage completado tras reanudar sesion`)
+  return { seconds: total, metrics, holdSeconds: holdTotal, resumed: resumedVia.length > 0, fellBack }
 }

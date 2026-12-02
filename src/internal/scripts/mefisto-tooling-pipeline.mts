@@ -5,7 +5,7 @@
 //   mefisto-tooling-pipeline.mts --issue 42
 //   mefisto-tooling-pipeline.mts 42 --from-stage 2
 //   mefisto-tooling-pipeline.mts 42 --models 'reviewer=<modelo>,writer=<modelo>'   modelo por stage
-//                                                                   (`proveedor/modelo` usa un proveedor alterno con caida al default)
+//   mefisto-tooling-pipeline.mts 42 --models 'writer=<proveedor>/<modelo>'   proveedor alterno, con caida al default
 //   mefisto-tooling-pipeline.mts 42 --variant experimento-a    corrida paralela del mismo issue: sin PR, rama local
 //
 // Ciclo: issue -> worktree -> writer -> reviewer -> sync con main -> PR -> limpieza. Solo modifica
@@ -429,7 +429,7 @@ export async function mefistoToolingPipeline(deps: MefistoToolingDeps): Promise<
         eventLine(`MODELS: ${key} -> proveedor ${split.provider}, modelo ${split.model} (fallback ${fallback.length > 0 ? fallback : '<heredado>'})`)
         return { requested, effective: split.model, providerConfig: split.providerConfig, fallback, startedOnFallback: false }
       }
-      eventLine(formatFallbackLine(agentId, split.model, fallback.length > 0 ? fallback : '<heredado>', split.reason))
+      eventLine(formatFallbackLine(agentId, requested, fallback.length > 0 ? fallback : '<heredado>', split.reason))
       return { requested, effective: fallback, providerConfig: '', fallback, startedOnFallback: true }
     }
     const models: Record<AgentRole, StageModel> = {

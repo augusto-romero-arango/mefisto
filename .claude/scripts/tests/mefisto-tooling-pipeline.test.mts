@@ -436,7 +436,7 @@ describe('modelos y effort por stage', () => {
     )
     assert.match(
       eventsLog(repo),
-      /\] FALLBACK: mefisto-writer modelo-local -> modelo-defecto \(proveedor 'omlx' no declarado en guion\.providers\)\n/,
+      /\] FALLBACK: mefisto-writer omlx\/modelo-local -> modelo-defecto \(proveedor 'omlx' no declarado en guion\.providers\)\n/,
     )
     assert.match(out(run), /\] Invocando writer \(modelo solicitado: omlx\/modelo-local; efectivo: modelo-defecto, fallback\)\.\.\.\n/)
     assert.match(out(run), /\n  Fallback: SI -- cayo al modelo default: writer \(comparacion contaminada\)\n/)
