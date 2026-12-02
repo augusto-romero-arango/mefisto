@@ -25,6 +25,7 @@ import type { RuntimeCommand } from './lib/mefisto-runtime.mts'
 
 const USAGE = `Uso: mefisto-run-agent.mts --agent <id> --cwd <dir> --prompt-file <f> --event-log <jsonl>
                            [--runtime <id>] [--model <opaco>] [--effort <opaco>]
+                           [--provider-config <ruta>]
                            [--system-file <f>]
                            [--timeout <s>] [--raw-log <f>] [--stderr-log <f>]
                            [--events-log <archivo>] [--resume-session <id>]
@@ -55,6 +56,7 @@ export interface RunAgentOptions {
   eventLog: string
   model: string
   effort: string
+  providerConfig: string
   systemFile: string
   timeout: string
   rawLog: string
@@ -73,6 +75,7 @@ const VALUE_FLAGS: Readonly<Record<string, Exclude<keyof RunAgentOptions, 'redac
   '--event-log': 'eventLog',
   '--model': 'model',
   '--effort': 'effort',
+  '--provider-config': 'providerConfig',
   '--system-file': 'systemFile',
   '--timeout': 'timeout',
   '--raw-log': 'rawLog',
@@ -90,6 +93,7 @@ export function parseArgs(argv: string[]): RunAgentOptions {
     eventLog: '',
     model: '',
     effort: '',
+    providerConfig: '',
     systemFile: '',
     timeout: '',
     rawLog: '',
@@ -369,6 +373,7 @@ export async function runAgent(argv: string[], env: NodeJS.ProcessEnv, warn: War
         systemFile: options.systemFile,
         resumeSessionId: options.resumeSession,
         effort: options.effort,
+        providerConfig: options.providerConfig,
         workDir,
         env,
       })

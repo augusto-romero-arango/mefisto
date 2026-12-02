@@ -2,6 +2,8 @@
 // de mapping: este nucleo no conoce estado, cwd, Git ni stages (MEF-ADR-0019).
 
 import { readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { isAbsolute, join } from 'node:path'
 
 import { isObject, parseStream } from '../../../scripts/lib/jq-values.mts'
 import type { Json, JsonObject } from '../../../scripts/lib/jq-values.mts'
@@ -53,19 +55,21 @@ function effortsErrors(config: JsonObject, runtime: string): string[] {
   ]
 }
 
-/** Motivos `<ruta>: <motivo>` por los que `mapping` no es un mapping runtime -> {profiles, agents, efforts}. */
+/** Motivos `<ruta>: <motivo>` por los que `mapping` no es un mapping runtime -> {profiles, agents, efforts, providers}. */
 export function validateModelsMapping(mapping: Json): string[] {
   if (!isObject(mapping)) return [`.: ${OBJECT}`]
   return Object.entries(mapping).flatMap(([runtime, config]) => {
     if (!isRuntimeId(runtime)) return [`${runtime}: id de runtime invalido`]
     if (!isObject(config)) return [`${runtime}: ${OBJECT}`]
     return [
-      ...unknownFields(config, runtime, ['profiles', 'agents', 'efforts']),
+      ...unknownFields(config, runtime, ['profiles', 'agents', 'efforts', 'providers']),
       ...sectionErrors(config, 'profiles', runtime, (profile, value, at) =>
         MODEL_PROFILES.includes(profile) ? modelErrors(value, at) : [`${at}: perfil desconocido`],
       ),
       ...sectionErrors(config, 'agents', runtime, (_agent, value, at) => modelErrors(value, at)),
       ...effortsErrors(config, runtime),
+      // Una entrada mal formada de `providers` no invalida el mapping: se reporta al descomponer.
+      ...sectionErrors(config, 'providers', runtime, () => []),
     ]
   })
 }
@@ -136,7 +140,20 @@ export type ModelResolution = { model: string } | { error: string }
  * Modelo de un agente: override explicito, mapping por agente, mapping por perfil, default del
  * adaptador y, si nada lo fija, cadena vacia (heredar).
  */
-export async function resolveModel(request: ModelRequest): Promise<ModelResolution> {
+export function resolveModel(request: ModelRequest): Promise<ModelResolution> {
+  return resolveWith(request, false)
+}
+
+/**
+ * Modelo que un stage usaria sin una asignacion `proveedor/modelo` (MEF-ADR-0058 decision 3): la
+ * precedencia de `resolveModel`, sin override y saltando los valores del mapping con prefijo de
+ * proveedor.
+ */
+export function resolveFallbackModel(request: Omit<ModelRequest, 'explicitModel'>): Promise<ModelResolution> {
+  return resolveWith(request, true)
+}
+
+async function resolveWith(request: ModelRequest, skipProviders: boolean): Promise<ModelResolution> {
   const { runtime, agentId, profile } = request
   const env = request.env ?? process.env
   if (!MODEL_PROFILES.includes(profile)) {
@@ -144,19 +161,95 @@ export async function resolveModel(request: ModelRequest): Promise<ModelResoluti
   }
   const loaded = await adapterOf(runtime, request.libDir ?? runtimeLibDir(env))
   if ('error' in loaded) return loaded
-  const explicit = request.explicitModel ?? ''
+  const explicit = skipProviders ? '' : (request.explicitModel ?? '')
   if (explicit.length > 0) return { model: explicit }
 
   const read = readModelsMapping(request.mappingFile ?? '')
   if ('error' in read) return read
-  const mapped =
-    lookup(read.mapping, runtime, 'agents', agentId) || lookup(read.mapping, runtime, 'profiles', profile)
-  if (mapped.length > 0) return { model: mapped }
+  const mapped = [lookup(read.mapping, runtime, 'agents', agentId), lookup(read.mapping, runtime, 'profiles', profile)].find(
+    (model) => model.length > 0 && !(skipProviders && splitProvider(model) !== null),
+  )
+  if (mapped !== undefined) return { model: mapped }
   const fallback = loaded.adapter.defaultModel
   if (fallback === undefined) return { model: '' }
   const model = fallback(profile, env)
   if (model === null) return { error: `runtime_${runtime}_default_model: no acepta el perfil '${profile}'` }
   return { model }
+}
+
+const PROVIDER_NAME = /^[a-z0-9][a-z0-9-]*$/
+
+/** Proveedor y modelo nativo de `proveedor/modelo` (primer `/`), o `null` si el prefijo no tiene forma de proveedor. */
+function splitProvider(model: string): { provider: string; native: string } | null {
+  const slash = model.indexOf('/')
+  if (slash < 0) return null
+  const provider = model.slice(0, slash)
+  return PROVIDER_NAME.test(provider) ? { provider, native: model.slice(slash + 1) } : null
+}
+
+export interface ProviderModelRequest {
+  runtime: string
+  /** Modelo final del stage, venga de un override o del mapping. */
+  model: string
+  mappingFile?: string
+  /** Home para expandir `~/`; por defecto el del usuario. */
+  home?: string
+}
+
+export type ProviderModelResolution =
+  | { kind: 'direct'; model: string }
+  | { kind: 'provider'; provider: string; model: string; providerConfig: string }
+  | { kind: 'unresolvable'; provider: string; model: string; reason: string }
+
+function providerSettings(mapping: Json, runtime: string, provider: string): { settings: string } | { reason: string } {
+  const declared = isObject(mapping) ? (mapping[runtime] ?? null) : null
+  const providers = isObject(declared) ? (declared.providers ?? null) : null
+  if (!isObject(providers) || !Object.hasOwn(providers, provider)) {
+    return { reason: `proveedor '${provider}' no declarado en ${runtime}.providers` }
+  }
+  const entry = providers[provider] ?? null
+  const settings = isObject(entry) ? (entry.settings ?? null) : null
+  if (typeof settings !== 'string' || settings.length === 0) {
+    return { reason: `proveedor '${provider}' mal formado: ${runtime}.providers.${provider}.settings debe ser un string no vacio` }
+  }
+  return { settings }
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Descompone el modelo final de un stage (MEF-ADR-0058 decisiones 2 y 6): `direct` si no es
+ * `proveedor/modelo`, `provider` con la ruta absoluta de la configuracion del proveedor si esta
+ * declarado y su archivo existe, `unresolvable` con el motivo si no se puede honrar. Mefisto nunca
+ * abre el archivo: solo comprueba con `stat` que existe.
+ */
+export function resolveProviderModel(request: ProviderModelRequest): ProviderModelResolution {
+  const { runtime, model } = request
+  const split = splitProvider(model)
+  if (split === null) return { kind: 'direct', model }
+  const { provider, native } = split
+  const unresolvable = (reason: string): ProviderModelResolution => ({ kind: 'unresolvable', provider, model: native, reason })
+  if (native.length === 0) return unresolvable(`'${model}' no indica el modelo tras '${provider}/'`)
+
+  const read = readModelsMapping(request.mappingFile ?? '')
+  if ('error' in read) return unresolvable(read.error)
+  const found = providerSettings(read.mapping, runtime, provider)
+  if ('reason' in found) return unresolvable(found.reason)
+
+  const raw = found.settings
+  let path = raw
+  if (raw.startsWith('~/')) path = join(request.home ?? homedir(), raw.slice(2))
+  else if (!isAbsolute(raw)) {
+    return unresolvable(`proveedor '${provider}': la ruta '${raw}' no es absoluta ni empieza con '~/'`)
+  }
+  if (!isFile(path)) return unresolvable(`proveedor '${provider}': el archivo de configuracion '${path}' no existe o no es un archivo`)
+  return { kind: 'provider', provider, model: native, providerConfig: path }
 }
 
 export interface EffortRequest {

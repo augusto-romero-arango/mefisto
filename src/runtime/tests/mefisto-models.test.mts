@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 
-import { readModelsMapping, resolveModel, validateModelsMapping } from '../lib/mefisto-models.mts'
+import { readModelsMapping, resolveFallbackModel, resolveModel, resolveProviderModel, validateModelsMapping } from '../lib/mefisto-models.mts'
 import type { ModelRequest } from '../lib/mefisto-models.mts'
 import { adapterPath } from '../lib/mefisto-runtime.mts'
 import { LIB_DIR } from './runner-sandbox.mts'
@@ -224,4 +224,118 @@ test('validateModelsMapping: los motivos, en orden', () => {
     ['{"claude":{"profiles":{"fast":"haiku"},"agents":{"writer":"opus"},"efforts":{"agents":{"writer":"quick"},"levels":{"quick":"low"}}}}', []],
   ]
   for (const [document, reasons] of cases) assert.deepEqual(validateModelsMapping(JSON.parse(document)), reasons, document)
+})
+
+describe('proveedor/modelo', () => {
+  let settings = ''
+  let serial = 0
+  const home = () => join(work, 'home')
+  const providers = (body: string): string => file(`prov-${++serial}.json`, `{"alpha":{"providers":${body}}}`)
+  const resolve = (model: string, mappingFile: string) =>
+    resolveProviderModel({ runtime: 'alpha', model, mappingFile, home: home() })
+
+  before(() => {
+    mkdirSync(join(home(), 'cfg'), { recursive: true })
+    settings = join(work, 'prov-settings.json')
+    writeFileSync(settings, '{"env":{"SECRET":"nunca-se-lee"}}')
+    writeFileSync(join(home(), 'cfg', 'omlx.json'), '{}')
+  })
+
+  test('providers no invalida el mapping, ni siquiera una entrada mal formada', () => {
+    const doc = '{"alpha":{"providers":{"ok":{"settings":"/x"},"sin":{},"vacio":{"settings":""},"num":{"settings":3},"nulo":null,"str":"x"}}}'
+    assert.deepEqual(validateModelsMapping(JSON.parse(doc)), [])
+    assert.deepEqual(validateModelsMapping(JSON.parse('{"alpha":{"providers":7}}')), ['alpha.providers: se esperaba un objeto'])
+  })
+
+  test('directo: sin barra o con un prefijo sin forma de proveedor', () => {
+    const map = providers('{}')
+    const arn = 'arn:aws:bedrock:us-east-2:123:application-inference-profile/abc'
+    for (const model of ['sonnet', '', arn, 'Mayus/modelo', '-x/modelo', 'a_b/modelo']) {
+      assert.deepEqual(resolve(model, map), { kind: 'direct', model })
+    }
+  })
+
+  test('proveedor: modelo nativo tras el primer "/" y ruta absoluta; "~/" se expande', () => {
+    const map = providers(JSON.stringify({ omlx: { settings: settings }, lm: { settings: '~/cfg/omlx.json' } }))
+    assert.deepEqual(resolve('omlx/Qwen3.8-27B-8bit', map), {
+      kind: 'provider',
+      provider: 'omlx',
+      model: 'Qwen3.8-27B-8bit',
+      providerConfig: settings,
+    })
+    assert.deepEqual(resolve('lm/mlx-community/Qwen3.8-27B-8bit', map), {
+      kind: 'provider',
+      provider: 'lm',
+      model: 'mlx-community/Qwen3.8-27B-8bit',
+      providerConfig: join(home(), 'cfg', 'omlx.json'),
+    })
+  })
+
+  test('no resoluble: con motivo legible', () => {
+    const map = providers(
+      JSON.stringify({
+        sin: {},
+        vacio: { settings: '' },
+        num: { settings: 3 },
+        rel: { settings: 'cfg/omlx.json' },
+        falta: { settings: join(work, 'no-existe.json') },
+        dir: { settings: work },
+      }),
+    )
+    const reason = (model: string): string => {
+      const result = resolve(model, map)
+      assert.equal(result.kind, 'unresolvable', model)
+      return 'reason' in result ? result.reason : ''
+    }
+    assert.equal(reason('otro/m'), "proveedor 'otro' no declarado en alpha.providers")
+    for (const name of ['sin', 'vacio', 'num']) assert.match(reason(`${name}/m`), /mal formado/)
+    assert.match(reason('rel/m'), /no es absoluta ni empieza con '~\/'/)
+    assert.match(reason('falta/m'), /no existe/)
+    assert.match(reason('dir/m'), /no es un archivo/)
+    assert.match(reason('rel/'), /no indica el modelo/)
+    assert.deepEqual(resolve('otro/org/m', map), {
+      kind: 'unresolvable',
+      provider: 'otro',
+      model: 'org/m',
+      reason: "proveedor 'otro' no declarado en alpha.providers",
+    })
+  })
+
+  test('sin mapping o con mapping roto es no resoluble, no un error', () => {
+    assert.equal(resolve('omlx/m', '').kind, 'unresolvable')
+    assert.equal(resolve('omlx/m', file('roto-prov.json', '{')).kind, 'unresolvable')
+    assert.equal(resolveProviderModel({ runtime: 'otro', model: 'omlx/m', mappingFile: providers('{}') }).kind, 'unresolvable')
+  })
+})
+
+describe('resolveFallbackModel', () => {
+  test('salta los valores con prefijo de proveedor y cae al default del adaptador', async () => {
+    const map = file(
+      'fallback.json',
+      '{"alpha":{"profiles":{"fast":"omlx/Qwen"},"agents":{"writer":"omlx/org/Qwen"}}}',
+    )
+    const request = { runtime: 'alpha', agentId: 'writer', profile: 'fast', libDir: libs, env: {}, mappingFile: map }
+    assert.deepEqual(await resolveFallbackModel(request), { model: 'alpha default' })
+    assert.deepEqual(await resolveModel(request), { model: 'omlx/org/Qwen' })
+  })
+
+  test('conserva los valores sin prefijo, en la precedencia agente -> perfil', async () => {
+    const map = file(
+      'fallback2.json',
+      '{"alpha":{"profiles":{"fast":"perfil plano"},"agents":{"writer":"omlx/Qwen","reviewer":"agente plano"}}}',
+    )
+    const base = { runtime: 'alpha', profile: 'fast', libDir: libs, env: {}, mappingFile: map }
+    assert.deepEqual(await resolveFallbackModel({ ...base, agentId: 'writer' }), { model: 'perfil plano' })
+    assert.deepEqual(await resolveFallbackModel({ ...base, agentId: 'reviewer' }), { model: 'agente plano' })
+    assert.deepEqual(await resolveFallbackModel({ ...base, agentId: 'otro', profile: 'deep' }), { model: '' })
+  })
+
+  test('un id con "/" sin forma de proveedor se conserva', async () => {
+    const arn = 'arn:aws:bedrock:us-east-2:1:application-inference-profile/x'
+    const map = file('fallback3.json', JSON.stringify({ alpha: { agents: { writer: arn } } }))
+    assert.deepEqual(
+      await resolveFallbackModel({ runtime: 'alpha', agentId: 'writer', profile: 'fast', libDir: libs, env: {}, mappingFile: map }),
+      { model: arn },
+    )
+  })
 })

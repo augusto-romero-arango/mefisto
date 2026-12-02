@@ -21,6 +21,8 @@ export interface BuildCommandInput {
   resumeSessionId: string
   /** Effort ya en nombre nativo; vacio significa heredar. */
   effort: string
+  /** Ruta opaca a la configuracion del proveedor (MEF-ADR-0058); vacio significa el proveedor por defecto. */
+  providerConfig: string
   /** Directorio temporal de la corrida, o vacio si el llamador no tiene uno. */
   workDir: string
   env: NodeJS.ProcessEnv

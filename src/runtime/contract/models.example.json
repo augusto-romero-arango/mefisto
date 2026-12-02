@@ -1,5 +1,10 @@
 {
   "<runtime-id>": {
+    "providers": {
+      "<provider-name>": {
+        "settings": "<ruta-absoluta-o-~/ruta-al-settings-del-proveedor>"
+      }
+    },
     "profiles": {
       "fast": "<provider/model>",
       "balanced": "<provider/model>",
