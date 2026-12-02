@@ -1,0 +1,4 @@
+{"v":1,"type":"run.started","ts":"2026-12-01T10:00:00Z","runtime":"fake","agent":"mefisto-writer","model":"demo-default","effort":"high","cwd":"/tmp/worktree"}
+{"v":1,"type":"model.fallback","ts":"2026-12-01T10:00:00Z","requested_model":"demo-local","fallback_model":"demo-default","reason":"la sonda vencio el timeout de 180s"}
+{"v":1,"type":"message","ts":"2026-12-01T10:00:01Z","role":"assistant","text":"Analizando el issue..."}
+{"v":1,"type":"run.completed","ts":"2026-12-01T10:00:05Z","status":"success","runtime":"fake","model":"demo-default","session_id":"sess-fallback","duration_ms":5000,"tokens":{"input":100,"output":20,"cache_read":null,"cache_write":null,"reasoning":null},"estimated_cost_usd":0.01,"turns":1,"denials":0,"ttft_ms":null,"api_duration_ms":null,"error":null}

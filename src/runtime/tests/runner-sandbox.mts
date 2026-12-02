@@ -28,7 +28,7 @@ export interface RunnerResult {
 export function runnerEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, MEFISTO_RUNTIME_LIB_DIR: LIB_DIR }
   for (const name of Object.keys(env)) {
-    if (/^MEFISTO_(FAKE_|CLAUDE_STUB_|RUN_AGENT_|WATCHDOG_|RUNTIME$|AGENT_PACKAGE_ROOT$)/.test(name)) delete env[name]
+    if (/^MEFISTO_(FAKE_|CLAUDE_STUB_|RUN_AGENT_|WATCHDOG_|PROVIDER_PROBE_|RUNTIME$|AGENT_PACKAGE_ROOT$)/.test(name)) delete env[name]
   }
   const merged = { ...env, ...extra }
   // En Windows la variable se llama `Path`: sin esto el hijo recibiria las dos grafias.

@@ -20,6 +20,14 @@
 //                      una terminal (`STDIN_TTY=0|1` en MEFISTO_FAKE_ARGS_FILE, o `<volcado>.tty`).
 //
 // MEFISTO_FAKE_ARGS_FILE recibe el argv del "CLI", un argumento por linea.
+//
+// Sonda de proveedor (`buildProbeCmd`): MEFISTO_FAKE_PROBE elige el guion (`success` por defecto).
+//   success        `{"is_error":false}`. Sale con 0.
+//   slow-success   igual, tras MEFISTO_FAKE_STEP_DELAY_S segundos (2 por defecto).
+//   error          `{"is_error":true}`. Sale con 1.
+//   illegible      texto que no es JSON. Sale con 0.
+//   hang           no responde ni sale.
+// MEFISTO_FAKE_PROBE_ARGS_FILE recibe el argv de la sonda y su `CWD=<directorio>`.
 
 import { appendFileSync, closeSync, openSync, readFileSync, readSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
@@ -34,6 +42,7 @@ import type { BuildCommandInput, RuntimeCommand, TranslateInput } from './mefist
 const PROFILES = ['fast', 'balanced', 'deep']
 const LEVELS = ['quick', 'light', 'standard', 'thorough', 'exhaustive']
 const EMIT = '__mefisto-fake-emit'
+const PROBE = '__mefisto-fake-probe'
 
 export function isAvailable(env: NodeJS.ProcessEnv): boolean {
   return env.MEFISTO_FAKE_AVAILABLE === '1'
@@ -89,6 +98,23 @@ export function buildCmd(input: BuildCommandInput): RuntimeCommand {
     withSystem ? Buffer.concat([readFileSync(input.systemFile), Buffer.from('\n\n'), prompt]) : prompt,
   )
   return { argv, stdinFile }
+}
+
+export function buildProbeCmd(input: BuildCommandInput): RuntimeCommand {
+  const argv = [process.execPath, fileURLToPath(import.meta.url), PROBE]
+  if (input.model.length > 0) argv.push('--fake-model', input.model)
+  if (input.effort.length > 0) argv.push('--fake-effort', input.effort)
+  if (input.providerConfig.length > 0) argv.push('--fake-provider-config', input.providerConfig)
+  return { argv }
+}
+
+export function probeSucceeded(rawOutput: string, exitCode: number): boolean {
+  if (exitCode !== 0) return false
+  try {
+    return get(JSON.parse(rawOutput) as Json, 'is_error') === false
+  } catch {
+    return false
+  }
 }
 
 const EMPTY_TOKENS = { input: null, output: null, cache_read: null, cache_write: null, reasoning: null }
@@ -318,6 +344,37 @@ export async function emit(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
   }
 }
 
+/** La "sonda" falsa: devuelve el codigo de salida del guion de MEFISTO_FAKE_PROBE. */
+export async function probe(argv: string[], env: NodeJS.ProcessEnv): Promise<number> {
+  const argsFile = env.MEFISTO_FAKE_PROBE_ARGS_FILE ?? ''
+  if (argsFile.length > 0) writeFileSync(argsFile, [...argv, `CWD=${process.cwd()}`].map((arg) => `${arg}\n`).join(''))
+  const script = env.MEFISTO_FAKE_PROBE ?? ''
+  switch (script.length > 0 ? script : 'success') {
+    case 'success':
+      out('{"is_error":false,"result":"ok"}')
+      return 0
+    case 'slow-success':
+      await pause(Number(env.MEFISTO_FAKE_STEP_DELAY_S || '2'))
+      out('{"is_error":false,"result":"ok"}')
+      return 0
+    case 'error':
+      out('{"is_error":true,"api_error_status":404}')
+      return 1
+    case 'illegible':
+      out('esto no es json')
+      return 0
+    case 'hang':
+      await pause(3600)
+      return 0
+    default:
+      writeSync(2, `runtime-fake: MEFISTO_FAKE_PROBE desconocido: '${script}'\n`)
+      return 2
+  }
+}
+
 if (isEntryPoint(import.meta.url) && process.argv[2] === EMIT) {
   process.exit(await emit(process.argv.slice(2), process.env))
+}
+if (isEntryPoint(import.meta.url) && process.argv[2] === PROBE) {
+  process.exit(await probe(process.argv.slice(2), process.env))
 }

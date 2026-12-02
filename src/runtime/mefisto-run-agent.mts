@@ -9,9 +9,12 @@
 // MEFISTO_RUN_AGENT_LIVE_INTERVAL (segundos entre anexos en vivo, 2), MEFISTO_WATCHDOG_POLL_S
 // (rebanada del watchdog, 5) y MEFISTO_RUN_AGENT_POST_RESULT_GRACE_S (120): un agente que ya
 // declaro exito y sigue vivo pasada esa gracia se termina, queda `POST-RESULT` en --events-log y
-// la corrida cierra con su terminal de exito.
+// la corrida cierra con su terminal de exito. MEFISTO_PROVIDER_PROBE_SECONDS (180) es el timeout de
+// la sonda previa de MEF-ADR-0058: con --provider-config y --fallback-model a la vez, un adaptador
+// que sabe sondear confirma al proveedor antes del stage y, si falla o vence, el stage corre con
+// el modelo de fallback y sin la configuracion del proveedor (`model.fallback` y `FALLBACK:`).
 
-import { accessSync, appendFileSync, constants, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, appendFileSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -20,12 +23,12 @@ import { dump, get, isObject } from '../../scripts/lib/jq-values.mts'
 import type { Json, JsonObject } from '../../scripts/lib/jq-values.mts'
 import { runWithWatchdog } from './lib/mefisto-process.mts'
 import type { ProcessTree, WatchdogResult } from './lib/mefisto-process.mts'
-import { adapterPath, loadAdapter, resolveRuntime, runtimeLibDir } from './lib/mefisto-runtime.mts'
+import { adapterPath, formatFallbackLine, loadAdapter, resolveRuntime, runtimeLibDir } from './lib/mefisto-runtime.mts'
 import type { RuntimeCommand } from './lib/mefisto-runtime.mts'
 
 const USAGE = `Uso: mefisto-run-agent.mts --agent <id> --cwd <dir> --prompt-file <f> --event-log <jsonl>
                            [--runtime <id>] [--model <opaco>] [--effort <opaco>]
-                           [--provider-config <ruta>]
+                           [--provider-config <ruta>] [--fallback-model <opaco>]
                            [--system-file <f>]
                            [--timeout <s>] [--raw-log <f>] [--stderr-log <f>]
                            [--events-log <archivo>] [--resume-session <id>]
@@ -39,6 +42,7 @@ const EXIT_TIMEOUT = 124
 const DEFAULT_TIMEOUT_S = 1800
 const DEFAULT_LIVE_INTERVAL_S = 2
 const DEFAULT_POST_RESULT_GRACE_S = 120
+const DEFAULT_PROBE_S = 180
 
 function usageError(message: string): CliError {
   return new CliError(`ERROR: ${message}\n${USAGE}`, EXIT_USAGE)
@@ -57,6 +61,7 @@ export interface RunAgentOptions {
   model: string
   effort: string
   providerConfig: string
+  fallbackModel: string
   systemFile: string
   timeout: string
   rawLog: string
@@ -76,6 +81,7 @@ const VALUE_FLAGS: Readonly<Record<string, Exclude<keyof RunAgentOptions, 'redac
   '--model': 'model',
   '--effort': 'effort',
   '--provider-config': 'providerConfig',
+  '--fallback-model': 'fallbackModel',
   '--system-file': 'systemFile',
   '--timeout': 'timeout',
   '--raw-log': 'rawLog',
@@ -94,6 +100,7 @@ export function parseArgs(argv: string[]): RunAgentOptions {
     model: '',
     effort: '',
     providerConfig: '',
+    fallbackModel: '',
     systemFile: '',
     timeout: '',
     rawLog: '',
@@ -363,33 +370,38 @@ export async function runAgent(argv: string[], env: NodeJS.ProcessEnv, warn: War
 
   try {
     const buildFn = `runtime_${runtime}_build_cmd`
-    let command: RuntimeCommand = { argv: [] }
-    try {
-      command = buildCmd({
-        agent: options.agent,
-        cwd: options.cwd,
-        promptFile: options.promptFile,
-        model: options.model,
-        systemFile: options.systemFile,
-        resumeSessionId: options.resumeSession,
-        effort: options.effort,
-        providerConfig: options.providerConfig,
-        workDir,
-        env,
-      })
-    } catch {
-      command = { argv: [] }
+    const build = (stageModel: string, stageProviderConfig: string): RuntimeCommand => {
+      let built: RuntimeCommand = { argv: [] }
+      try {
+        built = buildCmd({
+          agent: options.agent,
+          cwd: options.cwd,
+          promptFile: options.promptFile,
+          model: stageModel,
+          systemFile: options.systemFile,
+          resumeSessionId: options.resumeSession,
+          effort: options.effort,
+          providerConfig: stageProviderConfig,
+          workDir,
+          env,
+        })
+      } catch {
+        built = { argv: [] }
+      }
+      if (!Array.isArray(built.argv) || built.argv.length === 0) {
+        throw unavailable(`${buildFn} no genero ningun comando (MEFISTO_RUNTIME_CMD vacio)`)
+      }
+      const builtStdin = built.stdinFile ?? ''
+      // Un stdin roto en silencio es peor que fallar antes de lanzar el proceso.
+      if (builtStdin.length > 0 && !(isFile(builtStdin) && isReadable(builtStdin))) {
+        throw unavailable(
+          `${buildFn} fijo MEFISTO_RUNTIME_STDIN_FILE='${builtStdin}', que no es un archivo regular legible`,
+        )
+      }
+      return built
     }
-    if (!Array.isArray(command.argv) || command.argv.length === 0) {
-      throw unavailable(`${buildFn} no genero ningun comando (MEFISTO_RUNTIME_CMD vacio)`)
-    }
-    const stdinFile = command.stdinFile ?? ''
-    // Un stdin roto en silencio es peor que fallar antes de lanzar el proceso.
-    if (stdinFile.length > 0 && !(isFile(stdinFile) && isReadable(stdinFile))) {
-      throw unavailable(
-        `${buildFn} fijo MEFISTO_RUNTIME_STDIN_FILE='${stdinFile}', que no es un archivo regular legible`,
-      )
-    }
+    let command = build(options.model, options.providerConfig)
+    let stageModel = options.model
 
     ensureParent(options.eventLog)
     try {
@@ -416,7 +428,109 @@ export async function runAgent(argv: string[], env: NodeJS.ProcessEnv, warn: War
       }
     }
 
-    const model = options.model.length > 0 ? options.model : null
+    const requestedModel = options.model.length > 0 ? options.model : 'default'
+    // `null` si el proveedor respondio o no se puede sondear; si no, el motivo de la caida.
+    const probeProvider = async (): Promise<string | null> => {
+      const probeCmd = adapter?.buildProbeCmd
+      const judge = adapter?.probeSucceeded
+      if (typeof probeCmd !== 'function' || typeof judge !== 'function') return null
+      let probe: RuntimeCommand
+      try {
+        probe = probeCmd({
+          agent: options.agent,
+          cwd: workDir,
+          promptFile: options.promptFile,
+          model: options.model,
+          systemFile: '',
+          resumeSessionId: '',
+          effort: options.effort,
+          providerConfig: options.providerConfig,
+          workDir,
+          env,
+        })
+      } catch {
+        return null
+      }
+      if (!Array.isArray(probe.argv) || probe.argv.length === 0) return null
+
+      const rawProbe = env.MEFISTO_PROVIDER_PROBE_SECONDS ?? ''
+      let probeS = rawProbe.length === 0 ? DEFAULT_PROBE_S : positiveInteger(rawProbe)
+      if (probeS === null) {
+        warn(
+          `AVISO: MEFISTO_PROVIDER_PROBE_SECONDS='${rawProbe}' invalido (debe ser un entero > 0); usando el default (${DEFAULT_PROBE_S}s)`,
+        )
+        probeS = DEFAULT_PROBE_S
+      }
+      const probeRaw = join(workDir, 'probe-raw.log')
+      const started = Date.now()
+      let probed: WatchdogResult
+      try {
+        probed = await runWithWatchdog({
+          argv: probe.argv,
+          cwd: workDir,
+          env: {
+            ...env,
+            LC_ALL: 'C',
+            MEFISTO_RUNTIME_LIB_DIR: libDir,
+            MEFISTO_RUNTIME_WORK_DIR: workDir,
+            ...probe.env,
+          },
+          timeoutSeconds: probeS,
+          stdoutFile: probeRaw,
+          stderrFile: join(workDir, 'probe-stderr.log'),
+          eventsLog: join(workDir, 'probe-watchdog-events.log'),
+          label: `${options.agent} (sonda)`,
+          ...(probe.stdinFile !== undefined && probe.stdinFile.length > 0 ? { stdinFile: probe.stdinFile } : {}),
+          onStart: (child) => {
+            tree = child
+          },
+        })
+      } catch {
+        probed = { exitCode: 1, timedOut: false }
+      } finally {
+        tree = null
+      }
+      if (probed.timedOut) return `la sonda vencio el timeout de ${probeS}s`
+      let output = ''
+      try {
+        output = readFileSync(probeRaw, 'utf8')
+      } catch {
+        output = ''
+      }
+      let ok = false
+      try {
+        ok = judge(output, probed.exitCode)
+      } catch {
+        ok = false
+      }
+      if (ok) {
+        humanLog(`PROBE: ${options.agent} ${requestedModel} ok (${Math.round((Date.now() - started) / 1000)} s)`)
+        return null
+      }
+      return probed.exitCode === 0
+        ? 'el proveedor respondio con error o una salida ilegible'
+        : `la sonda termino con exit ${probed.exitCode}`
+    }
+    let fallback: JsonObject | null = null
+    if (options.providerConfig.length > 0 && options.fallbackModel.length > 0) {
+      const reason = await probeProvider()
+      if (reason !== null) {
+        humanLog(formatFallbackLine(options.agent, requestedModel, options.fallbackModel, reason))
+        fallback = {
+          v: 1,
+          type: 'model.fallback',
+          ts: utcSeconds(new Date()),
+          requested_model: requestedModel,
+          fallback_model: options.fallbackModel,
+          reason,
+        }
+        stageModel = options.fallbackModel
+        command = build(stageModel, '')
+      }
+    }
+    const stdinFile = command.stdinFile ?? ''
+
+    const model = stageModel.length > 0 ? stageModel : null
     writeFileSync(
       options.eventLog,
       jsonl([
@@ -430,13 +544,14 @@ export async function runAgent(argv: string[], env: NodeJS.ProcessEnv, warn: War
           effort: options.effort.length > 0 ? options.effort : null,
           cwd: options.cwd,
         },
+        ...(fallback === null ? [] : [fallback]),
       ]),
     )
 
     const translated = (exitCode: number | null, stderrFile: string): JsonObject[] => {
       try {
         return redactEvents(
-          translate({ rawFile: rawLog, runtime, model: options.model, exitCode, stderrFile }).filter(isObject),
+          translate({ rawFile: rawLog, runtime, model: stageModel, exitCode, stderrFile }).filter(isObject),
           options.redact,
         )
       } catch {
