@@ -5,6 +5,7 @@
 //   mefisto-tooling-pipeline.mts --issue 42
 //   mefisto-tooling-pipeline.mts 42 --from-stage 2
 //   mefisto-tooling-pipeline.mts 42 --models 'reviewer=<modelo>,writer=<modelo>'   modelo por stage
+//   mefisto-tooling-pipeline.mts 42 --models 'writer=<proveedor>/<modelo>'   proveedor alterno, con caida al default
 //   mefisto-tooling-pipeline.mts 42 --variant experimento-a    corrida paralela del mismo issue: sin PR, rama local
 //
 // Ciclo: issue -> worktree -> writer -> reviewer -> sync con main -> PR -> limpieza. Solo modifica
@@ -20,8 +21,8 @@ import type { ChildProcess } from 'node:child_process'
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
-import { resolveEffort, resolveModel } from '../../runtime/lib/mefisto-models.mts'
-import { resolveRuntime, runtimeLibDir } from '../../runtime/lib/mefisto-runtime.mts'
+import { resolveEffort, resolveFallbackModel, resolveModel, resolveProviderModel } from '../../runtime/lib/mefisto-models.mts'
+import { formatFallbackLine, resolveRuntime, runtimeLibDir } from '../../runtime/lib/mefisto-runtime.mts'
 import type { Run } from '../../../scripts/lib/azure-cli.mts'
 import { CliError, COLOR, capture, commandExists, isEntryPoint } from '../../../scripts/lib/cli.mts'
 import { appendEventsLine, clockTime } from '../../../scripts/lib/pipeline/agent-log.mts'
@@ -48,7 +49,7 @@ import { assertInMefisto, ensureGithooksInstalled } from './lib/mefisto-repo.mts
 import type { MefistoRepo } from './lib/mefisto-repo.mts'
 import { validateMefistoScopeChanges } from './lib/mefisto-scope-gate.mts'
 import { runToolingAgent } from './lib/mefisto-tooling-agent.mts'
-import type { AgentRole, ToolingAgentContext, ToolingAgentOutcome } from './lib/mefisto-tooling-agent.mts'
+import type { AgentRole, StageModel, ToolingAgentContext, ToolingAgentOutcome } from './lib/mefisto-tooling-agent.mts'
 import {
   AUTO_COMMIT_PATHS,
   WRITER_CHANGE_PATHS,
@@ -401,20 +402,37 @@ export async function mefistoToolingPipeline(deps: MefistoToolingDeps): Promise<
       eventLine(`MODELS: ${summary}`)
     }
     // El override --models gana por clave exacta; sin el decide el mapping local, luego el adaptador.
-    const resolveStageModelFor = async (key: string, agentId: string, profile: string): Promise<string> => {
+    // Un `proveedor/modelo` se descompone (MEF-ADR-0058): sin proveedor honrable el stage corre con el default.
+    const resolveStageModelFor = async (key: string, agentId: string, profile: string): Promise<StageModel> => {
       const explicit = resolveStageModel(stageModels, key, '')
+      let requested = explicit
       if (explicit.length > 0) {
         eventLine(`MODELS: ${key} -> ${explicit} (override --models)`)
-        return explicit
+      } else {
+        const model = await resolveModel({ runtime, agentId, profile, mappingFile: modelsFile, env })
+        if ('error' in model) {
+          abort(`No se pudo resolver el modelo de ${agentId} (perfil ${profile}): ${model.error.length > 0 ? model.error : 'motivo desconocido'}`)
+        }
+        requested = model.model
+        eventLine(`MODELS: ${key} -> ${requested.length > 0 ? requested : '<heredado>'} (perfil ${profile})`)
       }
-      const model = await resolveModel({ runtime, agentId, profile, mappingFile: modelsFile, env })
-      if ('error' in model) {
-        abort(`No se pudo resolver el modelo de ${agentId} (perfil ${profile}): ${model.error.length > 0 ? model.error : 'motivo desconocido'}`)
+      const split = resolveProviderModel({ runtime, model: requested, mappingFile: modelsFile })
+      if (split.kind === 'direct') {
+        return { requested, effective: split.model, providerConfig: '', fallback: '', startedOnFallback: false }
       }
-      eventLine(`MODELS: ${key} -> ${model.model.length > 0 ? model.model : '<heredado>'} (perfil ${profile})`)
-      return model.model
+      const fallbackModel = await resolveFallbackModel({ runtime, agentId, profile, mappingFile: modelsFile, env })
+      if ('error' in fallbackModel) {
+        abort(`No se pudo resolver el modelo de fallback de ${agentId} (perfil ${profile}): ${fallbackModel.error.length > 0 ? fallbackModel.error : 'motivo desconocido'}`)
+      }
+      const fallback = fallbackModel.model
+      if (split.kind === 'provider') {
+        eventLine(`MODELS: ${key} -> proveedor ${split.provider}, modelo ${split.model} (fallback ${fallback.length > 0 ? fallback : '<heredado>'})`)
+        return { requested, effective: split.model, providerConfig: split.providerConfig, fallback, startedOnFallback: false }
+      }
+      eventLine(formatFallbackLine(agentId, requested, fallback.length > 0 ? fallback : '<heredado>', split.reason))
+      return { requested, effective: fallback, providerConfig: '', fallback, startedOnFallback: true }
     }
-    const models: Record<AgentRole, string> = {
+    const models: Record<AgentRole, StageModel> = {
       writer: await resolveStageModelFor('writer', 'mefisto-writer', 'balanced'),
       reviewer: await resolveStageModelFor('reviewer', 'mefisto-reviewer', 'deep'),
     }
@@ -545,8 +563,12 @@ export async function mefistoToolingPipeline(deps: MefistoToolingDeps): Promise<
       now,
       sleep: deps.sleep ?? ((seconds) => new Promise<void>((done) => setTimeout(done, seconds * 1000))),
     }
-    const runAgent = (stage: string, agent: string, prompt: string): Promise<ToolingAgentOutcome> =>
-      runToolingAgent(agentContext, stage, agent, prompt)
+    const fellBackRoles = new Set<AgentRole>()
+    const runAgent = async (stage: string, agent: string, prompt: string): Promise<ToolingAgentOutcome> => {
+      const outcome = await runToolingAgent(agentContext, stage, agent, prompt)
+      if (outcome.fellBack) fellBackRoles.add(agent === 'reviewer' ? 'reviewer' : 'writer')
+      return outcome
+    }
 
     const scopeViolated = (): boolean => {
       const check = validateMefistoScopeChanges(worktree, snapshot, { run: deps.run })
@@ -782,6 +804,12 @@ export async function mefistoToolingPipeline(deps: MefistoToolingDeps): Promise<
       out(`  Rama:    ${branch}\n`)
       out('  Estado:  LOCAL -- sin push, sin PR, sin comentario al issue (modo variante)\n')
       out(`  Log:     ${run.logFile}\n`)
+      const fellBackList = [...fellBackRoles].sort().join(', ')
+      out(
+        fellBackList.length > 0
+          ? `  Fallback: SI -- cayo al modelo default: ${fellBackList} (comparacion contaminada)\n`
+          : '  Fallback: no -- ningun stage cayo al modelo default\n',
+      )
       out('\n')
       const hint = (text: string): void => out(`${COLOR.yellow}${text}${COLOR.reset}\n`)
       hint('Si esta variante gana la comparacion, promuevela a mano:')

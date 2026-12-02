@@ -14,7 +14,7 @@ import { PipelineAbort } from '../../../scripts/lib/pipeline/pipeline-exit.mts'
 import { createPipelineLog, stripAnsi } from '../../../scripts/lib/pipeline/pipeline-log.mts'
 import { isolateGitConfig } from '../../../scripts/tests/field-note-sandbox.mts'
 import { effectiveModel, runToolingAgent } from '../../../src/internal/scripts/lib/mefisto-tooling-agent.mts'
-import type { ToolingAgentContext } from '../../../src/internal/scripts/lib/mefisto-tooling-agent.mts'
+import type { StageModel, ToolingAgentContext } from '../../../src/internal/scripts/lib/mefisto-tooling-agent.mts'
 import { REPO_ROOT } from './mefisto-tooling-pipeline-sandbox.mts'
 
 let work = ''
@@ -86,6 +86,8 @@ interface HarnessOptions {
   env?: NodeJS.ProcessEnv
   supportsResume?: boolean
   model?: string
+  /** Plan de modelo completo, para los stages con proveedor alterno. */
+  plan?: Partial<StageModel>
   dirty?: boolean
   /** Instante inicial del reloj, en ms. */
   start?: number
@@ -153,7 +155,10 @@ function harness(attempts: Attempt[], options: HarnessOptions = {}): Harness {
     issueLogTag: '999',
     systemFile: join(REPO_ROOT, 'src', 'internal', 'prompts', 'noninteractive-system.md'),
     timeout: '1800',
-    model: () => options.model ?? '',
+    model: () => {
+      const model = options.model ?? ''
+      return { requested: model, effective: model, providerConfig: '', fallback: '', startedOnFallback: false, ...options.plan }
+    },
     effort: () => '',
     env: {
       MEFISTO_AGENT_MAX_ATTEMPTS: '3',
@@ -465,7 +470,10 @@ describe('frontera con el runner neutral', () => {
 
   test('el stage merge corre como writer, con su modelo y su effort', async () => {
     const h = harness([])
-    h.ctx.model = (role) => (role === 'writer' ? 'modelo-w' : 'modelo-r')
+    h.ctx.model = (role) => {
+      const model = role === 'writer' ? 'modelo-w' : 'modelo-r'
+      return { requested: model, effective: model, providerConfig: '', fallback: '', startedOnFallback: false }
+    }
     h.ctx.effort = (role) => (role === 'writer' ? 'esfuerzo-w' : 'esfuerzo-r')
     await runToolingAgent(h.ctx, 'merge', 'writer', 'prompt')
     assert.equal(argOf(h.calls[0] ?? [], '--agent'), 'mefisto-writer')
@@ -480,6 +488,112 @@ describe('frontera con el runner neutral', () => {
     assert.equal(metrics, `${outcome.metrics}\n`)
     assert.equal((JSON.parse(metrics) as Record<string, unknown>).status, 'success')
     assert.equal(readFileSync(join(h.ctx.logDir, 'mefisto-tooling-stage-1-writer-testts-issue-999.runner.log'), 'utf8'), 'salida del runner\n')
+  })
+})
+
+describe('proveedor alterno con caida al default', () => {
+  const ALTERNATE = { requested: 'omlx/modelo-local', effective: 'modelo-local', providerConfig: '/cfg/omlx.json', fallback: 'modelo-default' }
+  const MODEL_FALLBACK = `${JSON.stringify({ v: 1, type: 'model.fallback', requested_model: 'modelo-local', fallback_model: 'modelo-default', reason: 'sonda' })}\n`
+  const withSession = (kind: string, session: string | null): string =>
+    terminal({ session_id: session, error: { kind, detail: 'fallo' } })
+
+  test('el runner recibe el proveedor, el modelo nativo y el fallback; el log muestra solicitado y efectivo', async () => {
+    const h = harness([], { plan: ALTERNATE })
+    await runToolingAgent(h.ctx, '1', 'writer', 'prompt')
+    const args = h.calls[0] ?? []
+    assert.equal(argOf(args, '--model'), 'modelo-local')
+    assert.equal(argOf(args, '--provider-config'), '/cfg/omlx.json')
+    assert.equal(argOf(args, '--fallback-model'), 'modelo-default')
+    assert.match(h.out(), /Invocando writer \(modelo solicitado: omlx\/modelo-local; efectivo: modelo-local, proveedor alterno\)\.\.\.\n/)
+  })
+
+  test('si el intento trae model.fallback, los siguientes ya no pasan --provider-config', async () => {
+    const h = harness([{ events: MODEL_FALLBACK + PROVIDER_DOWN, exit: 1 }, { events: OK, exit: 0 }], { plan: ALTERNATE })
+    const outcome = await runToolingAgent(h.ctx, '1', 'writer', 'prompt')
+    assert.equal(h.calls.length, 2)
+    assert.equal(h.calls[1]?.includes('--provider-config'), false)
+    assert.equal(h.calls[1]?.includes('--fallback-model'), false)
+    assert.equal(argOf(h.calls[1] ?? [], '--model'), 'modelo-default')
+    assert.equal(outcome.fellBack, true)
+    assert.match(h.out(), /el proveedor alterno no paso la sonda/)
+  })
+
+  for (const [name, events] of [
+    ['PROVIDER_UNAVAILABLE', withSession('provider_unavailable', 'sess-1')],
+    ['API_ERROR_CLIENT', withSession('api_error', 'sess-1')],
+  ] as const) {
+    test(`${name} a mitad: cambia al fallback sin reintento ni hold y reanuda la sesion`, async () => {
+      const h = harness([{ events, exit: 1 }, { events: OK, exit: 0 }], { plan: ALTERNATE })
+      const outcome = await runToolingAgent(h.ctx, '1', 'writer', 'prompt')
+      assert.equal(h.calls.length, 2)
+      assert.deepEqual(h.slept, [])
+      const next = h.calls[1] ?? []
+      assert.equal(argOf(next, '--model'), 'modelo-default')
+      assert.equal(argOf(next, '--resume-session'), 'sess-1')
+      assert.equal(next.includes('--provider-config'), false)
+      assert.equal(next.includes('--fallback-model'), false)
+      assert.match(h.events(), new RegExp(`FALLBACK: mefisto-writer omlx/modelo-local -> modelo-default \\(caida a mitad: ${name}\\)$`, 'm'))
+      assert.match(h.events(), /\]\[fallback\]\[resume\] writer: stage completado tras reanudar sesion$/m)
+      assert.doesNotMatch(h.events(), /REINTENTO|\[hold\]/)
+      assert.doesNotMatch(h.out(), /truncada por espera/)
+      assert.equal(outcome.fellBack, true)
+      assert.equal(outcome.resumed, true)
+    })
+  }
+
+  test('sin session_id, o con un runtime sin reanudacion, reintenta sin reanudar', async () => {
+    const noSession = harness([{ events: withSession('api_error', null), exit: 1 }], { plan: ALTERNATE })
+    await runToolingAgent(noSession.ctx, '1', 'writer', 'prompt')
+    assert.equal(noSession.calls[1]?.includes('--resume-session'), false)
+    assert.match(noSession.events(), /\[fallback\]\[resume\] writer: sin session_id/)
+
+    const noResume = harness([{ events: withSession('api_error', 'sess-1'), exit: 1 }], { plan: ALTERNATE, supportsResume: false })
+    await runToolingAgent(noResume.ctx, '1', 'writer', 'prompt')
+    assert.equal(noResume.calls[1]?.includes('--resume-session'), false)
+    assert.equal(argOf(noResume.calls[1] ?? [], '--model'), 'modelo-default')
+  })
+
+  test('el cambio es de una sola via: los fallos posteriores siguen MEF-ADR-0051', async () => {
+    const h = harness(
+      [
+        { events: withSession('api_error', 'sess-1'), exit: 1 },
+        { events: CLIENT_ERROR, exit: 1 },
+      ],
+      { plan: ALTERNATE },
+    )
+    assert.equal(await settle(runToolingAgent(h.ctx, '1', 'writer', 'prompt')), 'aborted')
+    assert.equal(h.calls.length, 2)
+  })
+
+  test('STREAM_CUT y TIMEOUT no disparan el cambio', async () => {
+    const cut = harness([{ events: terminal({ error: { kind: 'stream_cut', detail: 'corte' } }), exit: 1 }], { plan: ALTERNATE })
+    assert.equal(await settle(runToolingAgent(cut.ctx, '1', 'writer', 'prompt')), 'aborted')
+    assert.equal(cut.calls.length, 1)
+    assert.doesNotMatch(cut.events(), /FALLBACK:/)
+
+    const timeout = harness([{ events: PLAIN_ERROR, exit: 124 }], { plan: ALTERNATE })
+    assert.equal(await settle(runToolingAgent(timeout.ctx, '1', 'writer', 'prompt')), 'aborted')
+    assert.equal(timeout.calls.length, 1)
+  })
+
+  test('un stage sin proveedor alterno conserva su trato: 5xx reintenta y 4xx aborta', async () => {
+    const down = harness([{ events: PROVIDER_DOWN, exit: 1 }], { model: 'modelo-x' })
+    await runToolingAgent(down.ctx, '1', 'writer', 'prompt')
+    assert.equal(down.calls.length, 2)
+    assert.match(down.events(), /REINTENTO writer: PROVIDER_UNAVAILABLE/)
+    assert.doesNotMatch(down.events(), /FALLBACK:/)
+
+    const client = harness([{ events: CLIENT_ERROR, exit: 1 }], { model: 'modelo-x' })
+    assert.equal(await settle(runToolingAgent(client.ctx, '1', 'writer', 'prompt')), 'aborted')
+    assert.equal(client.calls.length, 1)
+  })
+
+  test('un stage que parte en el fallback no pasa --provider-config y lo reporta', async () => {
+    const h = harness([], { plan: { requested: 'omlx/m', effective: 'modelo-default', fallback: 'modelo-default', startedOnFallback: true } })
+    const outcome = await runToolingAgent(h.ctx, '1', 'writer', 'prompt')
+    assert.equal(h.calls[0]?.includes('--provider-config'), false)
+    assert.equal(outcome.fellBack, true)
+    assert.match(h.out(), /modelo solicitado: omlx\/m; efectivo: modelo-default, fallback/)
   })
 })
 

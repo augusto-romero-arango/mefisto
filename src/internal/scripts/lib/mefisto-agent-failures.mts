@@ -54,6 +54,15 @@ export function agentFailureIsRetryable(failureType: string): boolean {
 }
 
 /**
+ * `true` si, en un stage con proveedor alterno, el fallo cambia de inmediato al modelo de
+ * fallback sin reintento corto ni hold (MEF-ADR-0058): un 5xx, o un error de cliente que incluye
+ * 4xx y conexion rechazada. `STREAM_CUT`, `TIMEOUT` y las senales conservan MEF-ADR-0051.
+ */
+export function agentFailureFallsBackToDefault(failureType: string): boolean {
+  return failureType.startsWith('PROVIDER_UNAVAILABLE') || failureType.startsWith('API_ERROR_CLIENT')
+}
+
+/**
  * `true` si el trabajo que dejo un agente fallido en `worktree` sirve para dar el stage por
  * hecho: el fallo es recuperable, el agente alcanzo a escribir su resumen (`summaryFile`, lo
  * ultimo que hace) y hay cambios contra `base` o sin commitear. Un `git diff` que falla cuenta

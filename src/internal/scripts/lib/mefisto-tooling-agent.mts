@@ -2,7 +2,10 @@
 // y aplica la politica propia de este pipeline. Un PROVIDER_UNAVAILABLE se reintenta con espera
 // corta y worktree restaurado; un RATE_LIMIT, o un PROVIDER_UNAVAILABLE que agoto esos reintentos,
 // espera (hold) con su propio techo y reanuda la sesion truncada cuando el runtime lo soporta
-// (MEF-ADR-0051). Un fallo que deja trabajo confiable no aborta el stage.
+// (MEF-ADR-0051). Un fallo que deja trabajo confiable no aborta el stage. En un stage con
+// proveedor alterno, un PROVIDER_UNAVAILABLE o API_ERROR_CLIENT cambia de inmediato al modelo de
+// fallback, sin reintento ni espera, reanudando la sesion si puede; el cambio es de una sola via
+// (MEF-ADR-0058).
 
 import { copyFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -15,8 +18,10 @@ import { holdLimits, planHold } from '../../../../scripts/lib/pipeline/agent-hol
 import type { LaunchRunner } from '../../../../scripts/lib/pipeline/pipeline-agent-run.mts'
 import type { Abort, PipelineLog } from '../../../../scripts/lib/pipeline/pipeline-log.mts'
 import { lastLines } from '../../../../scripts/lib/pipeline/pipeline-log.mts'
-import { agentEventsResetsAt, agentEventsSessionId } from './mefisto-agent-events.mts'
+import { formatFallbackLine } from '../../../runtime/lib/mefisto-runtime.mts'
+import { agentEventsModelFallback, agentEventsResetsAt, agentEventsSessionId } from './mefisto-agent-events.mts'
 import {
+  agentFailureFallsBackToDefault,
   agentFailureIsRetryable,
   agentFailureIsUnrecoverable,
   agentWorkIsTrustworthy,
@@ -26,6 +31,20 @@ import { computeStageMetrics, deriveStageLogFromStream } from './mefisto-stage-m
 import { resumePrompt } from './mefisto-tooling-texts.mts'
 
 export type AgentRole = 'writer' | 'reviewer'
+
+/** Modelo de un rol, ya resuelto: lo pedido, lo que corre primero, el proveedor alterno y el fallback. */
+export interface StageModel {
+  /** Tal como se pidio (con `proveedor/` si lo trae); vacio si hereda. */
+  requested: string
+  /** Modelo del primer intento: el nativo del proveedor alterno o, sin el, el que corre directo. */
+  effective: string
+  /** Ruta de la configuracion del proveedor alterno; vacio si el stage no lo usa. */
+  providerConfig: string
+  /** Modelo default al que cae el stage; vacio si hereda o si el stage no usa proveedor alterno. */
+  fallback: string
+  /** El stage ya parte en el fallback porque el proveedor alterno no se pudo honrar. */
+  startedOnFallback: boolean
+}
 
 export interface ToolingAgentContext {
   runtime: string
@@ -40,7 +59,7 @@ export interface ToolingAgentContext {
   issueLogTag: string
   systemFile: string
   timeout: string
-  model: (role: AgentRole) => string
+  model: (role: AgentRole) => StageModel
   effort: (role: AgentRole) => string
   /** Para los reintentos y la espera: `MEFISTO_AGENT_*` y `MEFISTO_HOLD_*`. */
   env: NodeJS.ProcessEnv
@@ -65,6 +84,8 @@ export interface ToolingAgentOutcome {
   metrics: string
   holdSeconds: number
   resumed: boolean
+  /** Algun intento del stage corrio con el modelo de fallback en vez del proveedor alterno. */
+  fellBack: boolean
 }
 
 function wholeNumber(value: string | undefined, fallback: number): number {
@@ -140,10 +161,19 @@ export async function runToolingAgent(
   // El stage de resolucion de conflictos corre como writer: mismo agente, modelo y effort.
   const role: AgentRole = agent === 'reviewer' ? 'reviewer' : 'writer'
   const agentId = role === 'reviewer' ? 'mefisto-reviewer' : 'mefisto-writer'
-  const model = ctx.model(role)
+  const plan = ctx.model(role)
   const effort = ctx.effort(role)
+  let providerActive = plan.providerConfig.length > 0
+  let currentModel = plan.effective
+  let fellBack = plan.startedOnFallback
   ctx.onStart(stage, agent)
-  log.log(`Invocando ${agent} (modelo: ${model.length > 0 ? model : '<heredado>'})...`)
+  const inherited = '<heredado>'
+  if (plan.requested === plan.effective) {
+    log.log(`Invocando ${agent} (modelo: ${plan.effective.length > 0 ? plan.effective : inherited})...`)
+  } else {
+    const how = providerActive ? 'proveedor alterno' : 'fallback'
+    log.log(`Invocando ${agent} (modelo solicitado: ${plan.requested}; efectivo: ${currentModel.length > 0 ? currentModel : inherited}, ${how})...`)
+  }
 
   const maxAttempts = wholeNumber(env.MEFISTO_AGENT_MAX_ATTEMPTS, 3)
   const backoff = wholeNumber(env.MEFISTO_AGENT_RETRY_BACKOFF_SECONDS, 120)
@@ -162,7 +192,38 @@ export async function runToolingAgent(
 
   let resumeSession = ''
   let resumeDegraded = false
-  let resumedAny = false
+  // Por que se reanudo la sesion (`hold` o `fallback`); vacio si no se reanudo. Pasa a lo sumo una vez.
+  let resumedVia = ''
+
+  // Decide si el intento siguiente reanuda la sesion del que fallo o corre desde cero (CA-4a/b/c).
+  const chooseResume = async (tag: string): Promise<void> => {
+    if (resumeDegraded) return
+    const attemptResumed = resumeSession.length > 0
+    if (attemptResumed && !isNonEmptyFile(summaryFile)) {
+      // Una sesion que murio dos veces sin evidencia de avance no se reanuda mas en este stage.
+      log.warn(
+        `${agent}: la sesion reanudada (${resumeSession}) volvio a morir sin dejar el resumen del stage -- se degrada a stage desde cero`,
+      )
+      event(`[${tag}][resume] ${agent}: sesion ${resumeSession} murio de nuevo sin resumen -- degradado a stage desde cero (CA-4c)`)
+      resumeDegraded = true
+      resumeSession = ''
+    } else if (resumeSession.length === 0) {
+      const candidate = agentEventsSessionId(eventsFile)
+      if (candidate.length === 0) {
+        log.warn(`${agent}: el intento fallido no dejo session_id en el terminal -- se reintenta sin reanudar`)
+        event(`[${tag}][resume] ${agent}: sin session_id en el terminal -- reintento sin reanudar (CA-4a)`)
+      } else if (!(await ctx.supportsResume())) {
+        log.warn(`${agent}: el runtime '${ctx.runtime}' no soporta reanudacion -- se reintenta sin reanudar`)
+        event(`[${tag}][resume] ${agent}: runtime '${ctx.runtime}' sin soporte de reanudacion -- reintento sin reanudar (CA-4b)`)
+      } else {
+        resumeSession = candidate
+        resumedVia = tag
+        writeFileSync(resumePromptFile, resumePrompt(stage, agent))
+        log.log(`${agent}: reanudando sesion ${resumeSession} en el proximo intento (${tag})`)
+        event(`[${tag}][resume] ${agent}: reanudando sesion ${resumeSession}`)
+      }
+    }
+  }
 
   let runExit = 0
   let timedOut = false
@@ -195,8 +256,12 @@ export async function runToolingAgent(
       '--timeout',
       ctx.timeout,
     ]
-    if (model.length > 0) args.push('--model', model)
+    if (currentModel.length > 0) args.push('--model', currentModel)
     if (effort.length > 0) args.push('--effort', effort)
+    if (providerActive) {
+      args.push('--provider-config', plan.providerConfig)
+      if (plan.fallback.length > 0) args.push('--fallback-model', plan.fallback)
+    }
     if (attemptResumed) args.push('--resume-session', resumeSession)
 
     runExit = await ctx.launchRunner(args, `${logBase}.runner.log`)
@@ -210,10 +275,34 @@ export async function runToolingAgent(
       // Las metricas son observabilidad: no poder escribirlas no detiene al stage.
     }
 
+    // La sonda previa del runner ya cambio al fallback: el stage no vuelve al proveedor alterno.
+    if (providerActive && agentEventsModelFallback(eventsFile)) {
+      providerActive = false
+      currentModel = plan.fallback
+      fellBack = true
+      log.warn(`${agent}: el proveedor alterno no paso la sonda -- el stage sigue con el modelo de fallback`)
+    }
+
     // El runner distingue el timeout de su watchdog con el codigo 124.
     timedOut = runExit === 124
     failureType = runExit === 0 ? '' : classifyAgentFailure(timedOut, runExit, elapsed, eventsFile)
     if (failureType.length === 0) break
+
+    if (providerActive && agentFailureFallsBackToDefault(failureType)) {
+      // Un servidor alterno caido no se recupera esperando: se cambia de inmediato y de una sola via.
+      const kind = failureType.split(' ')[0] ?? failureType
+      const fallbackLabel = plan.fallback.length > 0 ? plan.fallback : inherited
+      log.warn(`${agent}: ${failureType} con proveedor alterno -- cambiando al modelo de fallback (${fallbackLabel})`)
+      event(` ${formatFallbackLine(agentId, plan.requested, fallbackLabel, `caida a mitad: ${kind}`)}`)
+      copyIfPresent(logStage, `${logBase}.provider.log`)
+      copyIfPresent(streamFile, `${logBase}.provider.stream.jsonl`)
+      copyIfPresent(eventsFile, `${logBase}.provider.events.jsonl`)
+      await chooseResume('fallback')
+      providerActive = false
+      currentModel = plan.fallback
+      fellBack = true
+      continue
+    }
 
     if (agentFailureIsRetryable(failureType) && attempt < maxAttempts) {
       log.warn(`${agent}: ${failureType} -- reintentando (${attempt + 1}/${maxAttempts}) tras ${backoff}s`)
@@ -242,50 +331,25 @@ export async function runToolingAgent(
     const now = ctx.now()
     holdElapsed = epoch() - holdStarted
     const resetsAt = agentEventsResetsAt(eventsFile)
-    const plan = planHold({
+    const holdPlan = planHold({
       failureType,
       holdStarted,
       ...(resetsAt.length > 0 ? { resetsAt } : {}),
       now,
       limits,
     })
-    if (plan === null) break
-    const nextProbe = clockTime(new Date((Math.floor(now.getTime() / 1000) + plan.sleepSeconds) * 1000))
+    if (holdPlan === null) break
+    const nextProbe = clockTime(new Date((Math.floor(now.getTime() / 1000) + holdPlan.sleepSeconds) * 1000))
     log.warn(`${agent}: ${failureType} -- en espera (hold), proxima sonda a las ${nextProbe}`)
-    appendEventsLine(ctx.eventsLog, plan.line)
+    appendEventsLine(ctx.eventsLog, holdPlan.line)
 
-    if (!resumeDegraded) {
-      if (attemptResumed && !isNonEmptyFile(summaryFile)) {
-        // Una sesion que murio dos veces sin evidencia de avance no se reanuda mas en este stage.
-        log.warn(
-          `${agent}: la sesion reanudada (${resumeSession}) volvio a morir sin dejar el resumen del stage -- se degrada a stage desde cero`,
-        )
-        event(`[hold][resume] ${agent}: sesion ${resumeSession} murio de nuevo sin resumen -- degradado a stage desde cero (CA-4c)`)
-        resumeDegraded = true
-        resumeSession = ''
-      } else if (resumeSession.length === 0) {
-        const candidate = agentEventsSessionId(eventsFile)
-        if (candidate.length === 0) {
-          log.warn(`${agent}: el intento fallido no dejo session_id en el terminal -- se reintenta sin reanudar`)
-          event(`[hold][resume] ${agent}: sin session_id en el terminal -- reintento sin reanudar (CA-4a)`)
-        } else if (!(await ctx.supportsResume())) {
-          log.warn(`${agent}: el runtime '${ctx.runtime}' no soporta reanudacion -- se reintenta sin reanudar`)
-          event(`[hold][resume] ${agent}: runtime '${ctx.runtime}' sin soporte de reanudacion -- reintento sin reanudar (CA-4b)`)
-        } else {
-          resumeSession = candidate
-          resumedAny = true
-          writeFileSync(resumePromptFile, resumePrompt(stage, agent))
-          log.log(`${agent}: reanudando sesion ${resumeSession} en el proximo intento (hold)`)
-          event(`[hold][resume] ${agent}: reanudando sesion ${resumeSession}`)
-        }
-      }
-    }
+    await chooseResume('hold')
 
-    await ctx.sleep(plan.sleepSeconds)
-    holdTotal += plan.sleepSeconds
+    await ctx.sleep(holdPlan.sleepSeconds)
+    holdTotal += holdPlan.sleepSeconds
   }
 
-  if (model.length === 0) {
+  if (currentModel.length === 0) {
     const effective = effectiveModel(metrics)
     if (effective.length > 0) log.log(`MODELS: stage ${stage}/${agent} -> ${effective} (efectivo)`)
   }
@@ -330,9 +394,11 @@ export async function runToolingAgent(
   } else {
     log.log(`${agent} completado en ${total}s`)
   }
-  if (resumedAny) {
+  if (resumedVia === 'hold') {
     log.log(`${agent}: la corrida reanudo al menos una sesion truncada por espera (hold, issue #968)`)
-    event(`[hold][resume] ${agent}: stage completado tras reanudar sesion`)
+  } else if (resumedVia === 'fallback') {
+    log.log(`${agent}: la corrida reanudo en el modelo de fallback la sesion del proveedor alterno`)
   }
-  return { seconds: total, metrics, holdSeconds: holdTotal, resumed: resumedAny }
+  if (resumedVia.length > 0) event(`[${resumedVia}][resume] ${agent}: stage completado tras reanudar sesion`)
+  return { seconds: total, metrics, holdSeconds: holdTotal, resumed: resumedVia.length > 0, fellBack }
 }
