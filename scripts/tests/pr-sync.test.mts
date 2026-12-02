@@ -215,6 +215,21 @@ describe('effort y modelo del implementer (issue #2500)', () => {
     })
   }
 
+  test('[CA-2] un perfil con un proveedor no declarado no pasa proveedor/modelo crudo: cae al default con FALLBACK', async () => {
+    const repo = conflictConsumer()
+    writeFileSync(join(repo.root, '.mefisto', 'models.json'), JSON.stringify({ fake: { profiles: { balanced: 'omlx/Qwen' } } }))
+    const run = await runPrSync(repo, work, ['7'], {
+      env: { MEFISTO_RUNTIME: 'fake', MEFISTO_RUNTIME_LIB_DIR: '' },
+      github: fakeGithub({ prs: { '7': PR() } }),
+      steps: [RESOLVE],
+    })
+    assert.equal(run.code, 0, run.out)
+    const [args = []] = run.runner.calls
+    assert.equal(args.includes('--model'), false, 'el fallback hereda el modelo')
+    assert.equal(args.includes('--provider-config'), false)
+    assert.match(readFileSync(join(repo.stateDir, 'events.log'), 'utf8'), /\] FALLBACK: implementer omlx\/Qwen -> <heredado> \(proveedor 'omlx' no declarado en fake\.providers\)\n/)
+  })
+
   test('un mapping invalido aborta antes de procesar PRs', async () => {
     const repo = consumer()
     writeFileSync(join(repo.root, '.mefisto', 'models.json'), '{"fake": {"efforts": {"levels": {"standard": 7}}}}')

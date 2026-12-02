@@ -85,7 +85,7 @@ Si `$ARGUMENTS` esta vacio, no contiene un token compuesto solo por digitos, inc
 
 Extrae `ISSUE_NUM` como el primer token numerico de `$ARGUMENTS`. Reenvia `$ARGUMENTS` intacto al wrapper: el parser definitivo y la validacion de formato pertenecen al wrapper y al pipeline, sin mantener una segunda gramatica shell aqui.
 
-`--models` acepta un mapa opaco para los stages TDD; no alteres sus valores ni publiques aliases de proveedor. Un stage omitido conserva su default.
+`--models` acepta un mapa opaco para los stages TDD; no alteres sus valores ni publiques aliases de proveedor. Un valor puede tener la forma `proveedor/modelo` (por ejemplo `implementer=<proveedor>/<modelo>`): el proveedor debe estar declarado en `.mefisto/models.json` y, si no esta disponible, el stage corre con el modelo default sin abortar. Un stage omitido conserva su default.
 
 `--variant <label>` recibe un slug de minusculas, digitos y guiones (`[a-z0-9-]`, maximo 40 caracteres). Conserva el aislamiento mediante el sufijo `-<label>` en worktree, rama, logs y pane o sesion. Una variante no hace push, no abre PR ni muta el issue (comentarios, labels o transiciones); deja la rama local para compararla. No intentes validar otra vez estas gramaticas: reenvia ambos flags intactos.
 

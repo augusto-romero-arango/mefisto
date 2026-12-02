@@ -22,7 +22,6 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, w
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 
-import { resolveModel } from '../src/runtime/lib/mefisto-models.mts'
 import { resolveRuntime, runtimeLibDir } from '../src/runtime/lib/mefisto-runtime.mts'
 import type { Run } from './lib/azure-cli.mts'
 import { CliError, COLOR, capture, commandExists, isEntryPoint } from './lib/cli.mts'
@@ -72,8 +71,8 @@ import { appendCompletedHistory, buildAgentsHistoryJson, renderRunMetricsTable }
 import { changedFilesText, detectSmokeOnly, listSmokesInvokingRoutes, listSmokesInvokingTools } from './lib/pipeline/smokes.mts'
 import type { SmokeInvoker } from './lib/pipeline/smokes.mts'
 import { computeStageMetrics, deriveStageLogFromStream, enrichStageMetrics } from './lib/pipeline/stage-metrics.mts'
-import { formatStageModelsForLog, parseStageModels, resolvePipelineAgentEffort, resolveStageModel } from './lib/pipeline/stage-models.mts'
-import type { StageModels } from './lib/pipeline/stage-models.mts'
+import { formatStageModelsForLog, parseStageModels, resolvePipelineAgentEffort, resolveStageModel, resolveStageModelPlan, describeStageModel } from './lib/pipeline/stage-models.mts'
+import type { StageModelPlan, StageModels } from './lib/pipeline/stage-models.mts'
 import {
   COVERAGE_TABLE_HEADER,
   COVERAGE_THRESHOLD,
@@ -579,20 +578,20 @@ export async function tddPipeline(deps: TddPipelineDeps): Promise<number> {
     const consumerModelsFile = join(git(['rev-parse', '--show-toplevel']), '.mefisto', 'models.json')
 
     /** Modelo de un stage: la clave fina gana, luego el agente relanzado (`patch-*`), luego el mapping. */
-    const resolveTddModel = async (key: string, agentId: string, profile: string): Promise<string> => {
-      const explicit = resolveStageModel(stageModels, key, resolveStageModel(stageModels, agentId, ''))
-      if (explicit.length > 0) {
-        eventLine(`MODELS: ${key} runtime=${runtime} perfil=${profile} solicitado='${explicit}' resuelto='${explicit}' (override --models)`)
-        return explicit
-      }
-      const model = await resolveModel({ runtime, agentId, profile, mappingFile: consumerModelsFile, env })
-      if ('error' in model) {
-        abort(`No se pudo resolver el modelo de ${agentId} (perfil ${profile}): ${model.error.length > 0 ? model.error : 'motivo desconocido'}`)
-      }
-      eventLine(
-        `MODELS: ${key} runtime=${runtime} perfil=${profile} solicitado=<automatico> resuelto='${model.model.length > 0 ? model.model : '<heredado>'}'`,
-      )
-      return model.model
+    const resolveTddModel = async (key: string, agentId: string, profile: string): Promise<StageModelPlan> => {
+      const resolved = await resolveStageModelPlan({
+        key,
+        agentId,
+        profile,
+        runtime,
+        explicit: resolveStageModel(stageModels, key, resolveStageModel(stageModels, agentId, '')),
+        mappingFile: consumerModelsFile,
+        eventsLog: run.eventsLog,
+        env,
+        now: now(),
+      })
+      if ('error' in resolved) abort(`No se pudo resolver el modelo de ${agentId} (perfil ${profile}): ${resolved.error}`)
+      return resolved.plan
     }
     /** Effort del agente que corre; la clave solo nombra la linea de events.log. */
     const resolveTddEffort = async (key: string, agentId: string): Promise<string> => {
@@ -685,7 +684,7 @@ export async function tddPipeline(deps: TddPipelineDeps): Promise<number> {
       promptFile: string,
       eventsFile: string,
       stageLog: string,
-      model: string,
+      plan: StageModelPlan,
       effort: string,
     ): Promise<{ exit: number; duration: number; metrics: string }> => {
       const systemFile = join(run.tmpDir, 'noninteractive.system.md')
@@ -702,8 +701,12 @@ export async function tddPipeline(deps: TddPipelineDeps): Promise<number> {
         '--redact-observability',
         '--timeout', timeout,
       ]
-      if (model.length > 0) args.push('--model', model)
+      if (plan.effective.length > 0) args.push('--model', plan.effective)
       if (effort.length > 0) args.push('--effort', effort)
+      if (plan.providerConfig.length > 0) {
+        args.push('--provider-config', plan.providerConfig)
+        if (plan.fallback.length > 0) args.push('--fallback-model', plan.fallback)
+      }
       const exit = await launchRunner(args, `${eventsFile.replace(/\.events\.jsonl$/, '')}.runner.log`)
       deriveStageLogFromStream(eventsFile, '', stageLog)
       const metrics = computeStageMetrics(eventsFile)
@@ -753,7 +756,7 @@ export async function tddPipeline(deps: TddPipelineDeps): Promise<number> {
         const profile = profileOf('domain-scaffolder')
         const model = await resolveTddModel('domain-scaffolder', 'domain-scaffolder', profile)
         const effort = await resolveTddEffort('domain-scaffolder', 'domain-scaffolder')
-        log.log(`Invocando domain-scaffolder (modelo: ${model.length > 0 ? model : '<heredado>'})...`)
+        log.log(`Invocando domain-scaffolder (${describeStageModel(model)})...`)
         const result = await invokeAgentOnce('domain-scaffolder', promptFile, eventsFile, stageLog, model, effort)
         run.scaffold = { duration: result.duration, metrics: enrich(eventsFile, result.metrics, '0', 'domain-scaffolder', profile) }
         saveMetrics('0', 'domain-scaffolder', run.scaffold.metrics)
@@ -858,7 +861,7 @@ export async function tddPipeline(deps: TddPipelineDeps): Promise<number> {
       const model = await resolveTddModel(agent, agent, profile)
       const effort = await resolveTddEffort(agent, agent)
       updateStatus(`${stage}-${agent}`, 'running')
-      log.log(`Invocando ${agent} (modelo: ${model.length > 0 ? model : '<heredado>'})...`)
+      log.log(`Invocando ${agent} (${describeStageModel(model)})...`)
 
       const hasWork = (): boolean =>
         hasCommittedChanges(query, worktree, entryCommit, 'HEAD', ['.', ...PIPELINE_OWN_WRITES]) ||
@@ -895,6 +898,12 @@ export async function tddPipeline(deps: TddPipelineDeps): Promise<number> {
           case 'resume-unsupported':
             log.warn(`${agent}: runtime sin capacidad de reanudacion; la sonda inicia de cero`)
             break
+          case 'fallback':
+            log.warn(`${agent}: ${event.failureType} con proveedor alterno -- cambiando al modelo de fallback`)
+            break
+          case 'fallback-probed':
+            log.warn(`${agent}: el proveedor alterno no paso la sonda -- el stage sigue con el modelo de fallback`)
+            break
           default:
             break
         }
@@ -913,7 +922,10 @@ export async function tddPipeline(deps: TddPipelineDeps): Promise<number> {
           stageLog: () => logStage,
           runnerOutput: () => join(run.tmpDir, `${stage}-${agent}.runner.log`),
           extraArgs: ['--events-log', run.eventsLog, '--redact-observability', '--timeout', timeout],
-          model,
+          model: model.effective,
+          providerConfig: model.providerConfig,
+          fallbackModel: model.fallback,
+          requestedModel: model.requested,
           effort,
           eventsLog: run.eventsLog,
         },
@@ -1516,7 +1528,7 @@ export async function tddPipeline(deps: TddPipelineDeps): Promise<number> {
               const twProfile = profileOf(stage1Agent)
               const twModel = await resolveTddModel('patch-test-writer', stage1Agent, twProfile)
               const twEffort = await resolveTddEffort('patch-test-writer', stage1Agent)
-              log.log(`Invocando ${stage1Agent} (modelo: ${twModel.length > 0 ? twModel : '<heredado>'})...`)
+              log.log(`Invocando ${stage1Agent} (${describeStageModel(twModel)})...`)
               log.log(`Relanzando ${stage1Agent} para remediacion...`)
               const twLog = join(logDirAbs, `stage-4-${stage1Agent}-patch-${timestamp}.log`)
               const twEvents = join(logDirAbs, `stage-4-${stage1Agent}-patch-${timestamp}.events.jsonl`)
@@ -1548,7 +1560,7 @@ export async function tddPipeline(deps: TddPipelineDeps): Promise<number> {
                   const imProfile = profileOf(stage2Agent)
                   const imModel = await resolveTddModel('patch-implementer', stage2Agent, imProfile)
                   const imEffort = await resolveTddEffort('patch-implementer', stage2Agent)
-                  log.log(`Invocando ${stage2Agent} (modelo: ${imModel.length > 0 ? imModel : '<heredado>'})...`)
+                  log.log(`Invocando ${stage2Agent} (${describeStageModel(imModel)})...`)
                   const im = await invokeAgentOnce(stage2Agent, imPrompt, imEvents, imLog, imModel, imEffort)
                   run.patchIm = { duration: im.duration, metrics: enrich(imEvents, im.metrics, '4c', stage2Agent, imProfile) }
                   saveMetrics('4c', stage2Agent, run.patchIm.metrics)

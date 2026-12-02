@@ -6,6 +6,7 @@ import { after, before, describe, test } from 'node:test'
 
 import { get } from '../lib/jq-values.mts'
 import {
+  agentEventsModelFallback,
   agentEventsCompletedSuccessfully,
   agentEventsDenials,
   agentEventsKind,
@@ -211,5 +212,18 @@ describe('fixtures de eventos del repo', () => {
       const [kind, resetsAt, sessionId, denials, completed] = EXPECTED[name] ?? assert.fail(`sin esperado para ${name}`)
       assert.deepEqual(read(join(REPO_ROOT, relative)), { kind, resetsAt, sessionId, denials, completed }, name)
     }
+  })
+})
+
+describe('agentEventsModelFallback', () => {
+  test('es true solo si el JSONL trae un evento model.fallback', () => {
+    const file = join(work, 'model-fallback.jsonl')
+    writeFileSync(file, '{"type":"model.fallback"}\n{"type":"run.completed","status":"success"}\n')
+    assert.equal(agentEventsModelFallback(file), true)
+    writeFileSync(file, '{"type":"run.completed","status":"success"}\n')
+    assert.equal(agentEventsModelFallback(file), false)
+    assert.equal(agentEventsModelFallback(join(work, 'no-existe.jsonl')), false)
+    writeFileSync(file, '')
+    assert.equal(agentEventsModelFallback(file), false)
   })
 })

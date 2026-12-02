@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 
-import { agentFailureIsHoldable, classifyNeutralAgentFailure } from '../lib/pipeline/agent-failures.mts'
+import { agentFailureFallsBackToDefault, agentFailureIsHoldable, classifyNeutralAgentFailure } from '../lib/pipeline/agent-failures.mts'
 import { NEUTRAL_EVENTS, NEUTRAL_EVENT_FILES, REPO_ROOT, writeFixtures } from './pipeline-agents-fixtures.mts'
 
 let work = ''
@@ -91,4 +91,15 @@ describe('fixtures del repo', () => {
     }
   })
 
+})
+
+describe('agentFailureFallsBackToDefault', () => {
+  test('cubre PROVIDER_UNAVAILABLE y API_ERROR_CLIENT, tambien con el codigo de salida; nada mas', () => {
+    for (const failure of ['PROVIDER_UNAVAILABLE', 'PROVIDER_UNAVAILABLE (exit 1)', 'API_ERROR_CLIENT']) {
+      assert.equal(agentFailureFallsBackToDefault(failure), true, failure)
+    }
+    for (const failure of ['RATE_LIMIT', 'STREAM_CUT', 'TIMEOUT', 'KILLED', 'PROTOCOL_INVALID', 'CLI_ERROR', '']) {
+      assert.equal(agentFailureFallsBackToDefault(failure), false, failure)
+    }
+  })
 })

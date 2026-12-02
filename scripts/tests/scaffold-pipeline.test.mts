@@ -581,6 +581,16 @@ describe('invocacion del agente: frontera neutral y politica de espera', () => {
     assert.match(eventsLog(repo), /MODELS: domain-scaffolder runtime=guion perfil=balanced solicitado=<automatico> resuelto='modelo-x'\n/)
   })
 
+  test('[CA-2] un perfil con un proveedor no declarado no pasa proveedor/modelo crudo: cae al default con FALLBACK', async () => {
+    const repo = consumer({ '.mefisto/models.json': JSON.stringify({ guion: { profiles: { balanced: 'omlx/Qwen' } } }) })
+    const run = runDouble(repo, ['--domain', 'prueba'], [SANO])
+    assert.equal((await run).code, 0)
+    const args = run.double.calls[0] ?? []
+    assert.equal(args.includes('--model'), false, 'el fallback hereda el modelo')
+    assert.equal(args.includes('--provider-config'), false)
+    assert.match(eventsLog(repo), /\] FALLBACK: domain-scaffolder omlx\/Qwen -> <heredado> \(proveedor 'omlx' no declarado en guion\.providers\)\n/)
+  })
+
   test('un adaptador que no acepta el perfil aborta antes de invocar al agente', async () => {
     const lib = mkdtempSync(join(work, 'adaptador-'))
     const guion = pathToFileURL(join(GUION_LIB, 'runtime-guion.mts')).href

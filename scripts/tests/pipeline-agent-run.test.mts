@@ -19,6 +19,8 @@ interface Scripted {
   exit?: number
   /** Terminal que el runner deja en el JSONL; sin el, el intento no escribe eventos. */
   terminal?: Record<string, unknown>
+  /** Eventos que preceden al terminal en el JSONL (p. ej. `model.fallback`). */
+  lines?: Record<string, unknown>[]
   /** Corre mientras el "agente" trabaja. */
   effect?: () => void
 }
@@ -87,7 +89,8 @@ function harness(overrides: Partial<AgentRunRequest> = {}): Harness {
           step.effect?.()
           writeFileSync(outputFile, 'salida del runner\n')
           if (step.terminal !== undefined) {
-            writeFileSync(args[args.indexOf('--event-log') + 1] ?? '', `${JSON.stringify(step.terminal)}\n`)
+            const jsonl = [...(step.lines ?? []), step.terminal].map((line) => JSON.stringify(line)).join('\n')
+            writeFileSync(args[args.indexOf('--event-log') + 1] ?? '', `${jsonl}\n`)
           }
           skew += 2000
           return Promise.resolve(step.exit ?? 0)
@@ -249,6 +252,7 @@ describe('runAgentWithPolicy: una invocacion que termina bien', () => {
       attempts: 1,
       eventsFile: join(h.dir, 'logs', 'stage-attempt-1.events.jsonl'),
       denials: 0,
+      fellBack: false,
     })
     assert.deepEqual(h.events, [
       { kind: 'attempt', attempt: 1, eventsFile: join(h.dir, 'logs', 'stage-attempt-1.events.jsonl'), exitCode: 0, elapsedSeconds: 2, attemptSeconds: 2, resumed: false },
@@ -367,6 +371,7 @@ describe('runAgentWithPolicy: espera y reanudacion', () => {
       attempts: 2,
       eventsFile: join(h.dir, 'logs', 'stage-attempt-2.events.jsonl'),
       denials: 0,
+      fellBack: false,
     })
     assert.deepEqual(kinds(h.events), ['attempt', 'failure', 'hold', 'hold-waited', 'resume', 'attempt'])
     assert.deepEqual(h.events[2], {
@@ -497,5 +502,100 @@ describe('runAgentWithPolicy: espera y reanudacion', () => {
     )
     assert.deepEqual(h.calls[1]?.slice(-2), ['--resume-session', 'ses-1'])
     assert.equal(h.calls[2]?.includes('--resume-session'), false)
+  })
+})
+
+describe('runAgentWithPolicy: proveedor alterno (MEF-ADR-0058)', () => {
+  const PROVIDER = { model: 'Qwen', providerConfig: '/cfg/omlx.json', fallbackModel: 'modelo-default', requestedModel: 'omlx/Qwen' }
+  const flagOf = (args: string[] | undefined, name: string): string | undefined => args?.[(args?.indexOf(name) ?? -1) + 1]
+
+  test('un stage con proveedor pasa --provider-config y --fallback-model junto al modelo nativo', async () => {
+    const h = harness(PROVIDER)
+    await h.run([{ terminal: SUCCESS }])
+    assert.equal(flagOf(h.calls[0], '--model'), 'Qwen')
+    assert.equal(flagOf(h.calls[0], '--provider-config'), '/cfg/omlx.json')
+    assert.equal(flagOf(h.calls[0], '--fallback-model'), 'modelo-default')
+  })
+
+  for (const [kind, label] of [
+    ['provider_unavailable', 'PROVIDER_UNAVAILABLE'],
+    ['api_error', 'API_ERROR_CLIENT'],
+  ] as const) {
+    test(`[CA-3] ${label} cae al fallback sin hold, reanuda la sesion y anota FALLBACK`, async () => {
+      const h = harness(PROVIDER)
+      const outcome = await h.run(
+        [
+          { exit: 1, terminal: failed(kind, { session_id: 'ses-1' }) },
+          { terminal: SUCCESS, effect: () => writeFileSync(h.summary, 'resumen\n') },
+        ],
+        { resumeEvidence: () => existsSync(h.summary) },
+      )
+      assert.equal(outcome.failureType, '')
+      assert.equal(outcome.fellBack, true)
+      assert.deepEqual(h.slept, [], 'sin hold')
+      assert.equal(outcome.holdSeconds, 0)
+      assert.deepEqual(kinds(h.events), ['attempt', 'failure', 'fallback', 'resume', 'attempt'])
+      assert.equal(flagOf(h.calls[1], '--model'), 'modelo-default')
+      assert.equal(h.calls[1]?.includes('--provider-config'), false)
+      assert.equal(h.calls[1]?.includes('--fallback-model'), false)
+      assert.equal(flagOf(h.calls[1], '--resume-session'), 'ses-1')
+      assert.match(
+        readFileSync(h.request.eventsLog, 'utf8'),
+        new RegExp(`^\\[\\d\\d:\\d\\d:\\d\\d\\] FALLBACK: tooling-writer omlx/Qwen -> modelo-default \\(caida a mitad: ${label}\\)\\n$`),
+      )
+    })
+  }
+
+  test('el cambio es de una sola via: un segundo fallo ya no cae, sigue la politica de MEF-ADR-0051', async () => {
+    const h = harness(PROVIDER)
+    const outcome = await h.run([{ exit: 1, terminal: failed('provider_unavailable') }, { exit: 1, terminal: failed('provider_unavailable') }, { terminal: SUCCESS }])
+    assert.equal(outcome.failureType, '')
+    assert.deepEqual(h.slept, [30], 'el segundo PROVIDER_UNAVAILABLE entra al hold')
+    assert.equal(readFileSync(h.request.eventsLog, 'utf8').match(/FALLBACK:/g)?.length, 1)
+  })
+
+  test('un fallback vacio hereda el modelo: el intento siguiente no pasa --model', async () => {
+    const h = harness({ ...PROVIDER, fallbackModel: '' })
+    await h.run([{ exit: 1, terminal: failed('api_error') }, { terminal: SUCCESS }])
+    assert.equal(h.calls[1]?.includes('--model'), false)
+    assert.match(readFileSync(h.request.eventsLog, 'utf8'), /FALLBACK: tooling-writer omlx\/Qwen -> <heredado> \(caida a mitad: API_ERROR_CLIENT\)\n/)
+  })
+
+  test('STREAM_CUT y TIMEOUT conservan su trato: no caen al fallback', async () => {
+    const cut = harness(PROVIDER)
+    const outcome = await cut.run([{ exit: 1, terminal: failed('stream_cut') }])
+    assert.equal(outcome.failureType, 'STREAM_CUT')
+    assert.equal(outcome.fellBack, false)
+    assert.deepEqual(kinds(cut.events), ['attempt', 'failure'])
+    const timeout = harness(PROVIDER)
+    assert.equal((await timeout.run([{ exit: 124 }])).failureType, 'TIMEOUT')
+    assert.equal(timeout.calls.length, 1)
+  })
+
+  test('si el JSONL trae model.fallback (la sonda ya cayo) no se vuelve a pasar --provider-config', async () => {
+    const h = harness(PROVIDER)
+    const outcome = await h.run([
+      { exit: 1, lines: [{ type: 'model.fallback' }], terminal: failed('rate_limit', { session_id: 'ses-1' }) },
+      { terminal: SUCCESS },
+    ])
+    assert.equal(outcome.fellBack, true)
+    assert.equal(h.events.some((event) => event.kind === 'fallback-probed'), true)
+    assert.equal(flagOf(h.calls[1], '--model'), 'modelo-default')
+    assert.equal(h.calls[1]?.includes('--provider-config'), false)
+    assert.equal(readFileSync(h.request.eventsLog, 'utf8').includes('FALLBACK:'), false, 'la linea de la sonda la anota el runner')
+  })
+
+  test('[CA-4] sin proveedor alterno PROVIDER_UNAVAILABLE y API_ERROR_CLIENT conservan MEF-ADR-0051', async () => {
+    const h = harness({ model: 'm-directo' })
+    const outcome = await h.run([{ exit: 1, terminal: failed('provider_unavailable') }, { terminal: SUCCESS }])
+    assert.equal(outcome.failureType, '')
+    assert.equal(outcome.fellBack, false)
+    assert.deepEqual(h.slept, [30], 'espera (hold)')
+    assert.equal(flagOf(h.calls[1], '--model'), 'm-directo')
+    assert.equal(h.calls[1]?.includes('--provider-config'), false)
+    assert.equal(readFileSync(h.request.eventsLog, 'utf8').includes('FALLBACK:'), false)
+    const client = harness({ model: 'm-directo' })
+    assert.equal((await client.run([{ exit: 1, terminal: failed('api_error') }])).failureType, 'API_ERROR_CLIENT')
+    assert.equal(client.calls.length, 1)
   })
 })

@@ -21,7 +21,6 @@ import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rea
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 
-import { resolveModel } from '../src/runtime/lib/mefisto-models.mts'
 import { resolveRuntime, runtimeLibDir } from '../src/runtime/lib/mefisto-runtime.mts'
 import type { Run } from './lib/azure-cli.mts'
 import { CliError, COLOR, capture, commandExists, isEntryPoint } from './lib/cli.mts'
@@ -51,7 +50,8 @@ import { jsonText, localIsoSeconds, noHold, renderStatusJson, runStamp, writeSta
 import type { HoldState } from './lib/pipeline/pipeline-status.mts'
 import { PIPELINE_OWN_WRITES, createWorktree, hasPendingChanges, issueSlug, pipelineWorktreePath, removeWorktree, resumeWorktree } from './lib/pipeline/pipeline-worktree.mts'
 import { findOpenPrForBranch } from './lib/pipeline/pull-requests.mts'
-import { resolvePipelineAgentEffort } from './lib/pipeline/stage-models.mts'
+import { describeStageModel, resolvePipelineAgentEffort, resolveStageModelPlan } from './lib/pipeline/stage-models.mts'
+import type { StageModelPlan } from './lib/pipeline/stage-models.mts'
 import { renderWarningRemnantsSection } from './lib/pipeline/warning-remnants.mts'
 import { statePath } from './lib/state.mts'
 
@@ -256,7 +256,10 @@ function nonEmpty(value: string | undefined): string | undefined {
 type AgentId = 'infra-writer' | 'infra-reviewer'
 
 interface AgentTrack {
+  /** Modelo solicitado (con `proveedor/` si lo trae); vacio hereda. */
   model: string
+  /** Resolucion completa del modelo; `null` hasta resolver los stages. */
+  plan: StageModelPlan | null
   effort: string
   duration: number | null
   result: string
@@ -361,8 +364,8 @@ export async function iacPipeline(deps: IacPipelineDeps): Promise<number> {
     // Identidad declarada por el paquete; se revalida contra el runtime resuelto antes de dejar evidencia.
     identityJson: harnessIdentityJson(getHarnessIdentity()),
     runtime: '',
-    writer: { model: '', effort: '', duration: null, result: 'pending' } as AgentTrack,
-    reviewer: { model: '', effort: '', duration: null, result: 'pending' } as AgentTrack,
+    writer: { model: '', plan: null, effort: '', duration: null, result: 'pending' } as AgentTrack,
+    reviewer: { model: '', plan: null, effort: '', duration: null, result: 'pending' } as AgentTrack,
     /** Error del aborto, con sus saltos de linea vueltos espacios. */
     error: '',
     currentStage: 'setup',
@@ -527,12 +530,19 @@ export async function iacPipeline(deps: IacPipelineDeps): Promise<number> {
     // --- Modelos y effort: el mapping del consumidor gana por clave exacta; sin el decide el adaptador o se hereda ---
     const consumerModelsFile = join(resolve(git(['rev-parse', '--show-toplevel'])), '.mefisto', 'models.json')
     for (const [agent, profile] of [['infra-writer', 'balanced'], ['infra-reviewer', 'deep']] as const) {
-      const model = await resolveModel({ runtime, agentId: agent, profile, mappingFile: consumerModelsFile, env })
-      if ('error' in model) {
-        abort(`No se pudo resolver el modelo de ${agent} (perfil ${profile}): ${model.error.length > 0 ? model.error : 'motivo desconocido'}`)
-      }
-      track(agent).model = model.model
-      eventLine(`MODELS: ${agent} runtime=${runtime} perfil=${profile} solicitado=<automatico> resuelto='${model.model.length > 0 ? model.model : '<heredado>'}'`)
+      const resolved = await resolveStageModelPlan({
+        key: agent,
+        agentId: agent,
+        profile,
+        runtime,
+        mappingFile: consumerModelsFile,
+        eventsLog: run.eventsLog,
+        env,
+        now: now(),
+      })
+      if ('error' in resolved) abort(`No se pudo resolver el modelo de ${agent} (perfil ${profile}): ${resolved.error}`)
+      track(agent).plan = resolved.plan
+      track(agent).model = resolved.plan.requested
     }
     for (const agent of ['infra-writer', 'infra-reviewer'] as const) {
       const effort = await resolvePipelineAgentEffort({ key: agent, agentId: agent, runtime, mappingFile: consumerModelsFile, eventsLog: run.eventsLog, env, now: now() })
@@ -657,7 +667,9 @@ de un issue ya cerrado, reabrelo primero.`)
       eventLine(`=== IAC STAGE ${stage}: ${agent} ===`)
       agentTrack.result = 'running'
       updateStatus(`${stage}-${agent}`, 'running')
-      log.log(`Invocando ${agent} (modelo: ${agentTrack.model.length > 0 ? agentTrack.model : '<heredado>'})...`)
+      const plan = agentTrack.plan
+      if (plan === null) abort(`Modelo de ${agent} sin resolver`)
+      log.log(`Invocando ${agent} (${describeStageModel(plan)})...`)
       const summaryFile = statePath(join('summaries', `stage-${stage}-${agent}.md`), worktree)
 
       const onEvent = (event: AgentRunEvent): void => {
@@ -689,6 +701,12 @@ de un issue ya cerrado, reabrelo primero.`)
           case 'resume':
             log.warn(`${agent}: ${event.failureType} -- en espera (hold), reanudando sesion truncada...`)
             break
+          case 'fallback':
+            log.warn(`${agent}: ${event.failureType} con proveedor alterno -- cambiando al modelo de fallback`)
+            break
+          case 'fallback-probed':
+            log.warn(`${agent}: el proveedor alterno no paso la sonda -- el stage sigue con el modelo de fallback`)
+            break
           default:
             break
         }
@@ -707,7 +725,10 @@ de un issue ya cerrado, reabrelo primero.`)
           stageLog: () => logStage,
           runnerOutput: () => join(run.tmpDir, `${stage}-${agent}.runner.log`),
           extraArgs: ['--events-log', run.eventsLog, '--redact-observability', '--timeout', AGENT_TIMEOUT_SECONDS],
-          model: agentTrack.model,
+          model: plan.effective,
+          providerConfig: plan.providerConfig,
+          fallbackModel: plan.fallback,
+          requestedModel: plan.requested,
           effort: agentTrack.effort,
           eventsLog: run.eventsLog,
         },

@@ -19,7 +19,6 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, w
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 
-import { resolveModel } from '../src/runtime/lib/mefisto-models.mts'
 import { resolveRuntime, runtimeLibDir } from '../src/runtime/lib/mefisto-runtime.mts'
 import { rawField } from './lib/azure-cli.mts'
 import type { Run } from './lib/azure-cli.mts'
@@ -70,8 +69,8 @@ import {
 import { findOpenPrForBranch } from './lib/pipeline/pull-requests.mts'
 import { appendCompletedHistory, renderRunMetricsTable } from './lib/pipeline/run-history.mts'
 import { computeStageMetrics, enrichToolingStageMetrics } from './lib/pipeline/stage-metrics.mts'
-import { formatStageModelsForLog, parseStageModels, resolvePipelineAgentEffort, resolveStageModel } from './lib/pipeline/stage-models.mts'
-import type { StageModels } from './lib/pipeline/stage-models.mts'
+import { formatStageModelsForLog, parseStageModels, resolvePipelineAgentEffort, resolveStageModel, resolveStageModelPlan, describeStageModel } from './lib/pipeline/stage-models.mts'
+import type { StageModelPlan, StageModels } from './lib/pipeline/stage-models.mts'
 import { extractTestCount, runTestsProjects, testsJsonValue } from './lib/pipeline/test-results.mts'
 import type { RunDotnet } from './lib/pipeline/test-results.mts'
 import { validateVariantLabel } from './lib/pipeline/variant.mts'
@@ -320,7 +319,10 @@ export function writerBlockers(summary: string): string {
 interface AgentTrack {
   agentId: string
   profile: string
+  /** Modelo solicitado (con `proveedor/` si lo trae); vacio hereda. */
   model: string
+  /** Resolucion completa del modelo; `null` hasta que el pipeline resuelve los stages. */
+  plan: StageModelPlan | null
   effort: string
   duration: number | null
   result: string
@@ -452,8 +454,8 @@ export async function toolingPipeline(deps: ToolingPipelineDeps): Promise<number
     // Identidad declarada por el paquete; se revalida contra el runtime resuelto antes de dejar evidencia.
     identityJson: harnessIdentityJson(getHarnessIdentity()),
     runtime: '',
-    writer: { agentId: 'tooling-writer', profile: 'balanced', model: '', effort: '', duration: null, result: 'pending', metrics: 'null' },
-    reviewer: { agentId: 'tooling-reviewer', profile: 'deep', model: '', effort: '', duration: null, result: 'pending', metrics: 'null' },
+    writer: { agentId: 'tooling-writer', profile: 'balanced', model: '', plan: null, effort: '', duration: null, result: 'pending', metrics: 'null' },
+    reviewer: { agentId: 'tooling-reviewer', profile: 'deep', model: '', plan: null, effort: '', duration: null, result: 'pending', metrics: 'null' },
     tests: '',
     pr: '',
     error: '',
@@ -684,23 +686,21 @@ export async function toolingPipeline(deps: ToolingPipelineDeps): Promise<number
     // El override publico gana por clave exacta; sin el deciden el mapping del consumidor y el
     // adaptador, o se hereda.
     const consumerModelsFile = join(git(['rev-parse', '--show-toplevel']), '.mefisto', 'models.json')
-    const resolveToolingModel = async (key: AgentRole): Promise<string> => {
+    const resolveToolingModel = async (key: AgentRole): Promise<StageModelPlan> => {
       const track = run[key]
-      const explicit = resolveStageModel(stageModels, key, '')
-      if (explicit.length > 0) {
-        eventLine(
-          `MODELS: ${key} runtime=${runtime} perfil=${track.profile} solicitado='${explicit}' resuelto='${explicit}' (override --models)`,
-        )
-        return explicit
-      }
-      const model = await resolveModel({ runtime, agentId: track.agentId, profile: track.profile, mappingFile: consumerModelsFile, env })
-      if ('error' in model) {
-        abort(`No se pudo resolver el modelo de ${track.agentId} (perfil ${track.profile}): ${model.error.length > 0 ? model.error : 'motivo desconocido'}`)
-      }
-      eventLine(
-        `MODELS: ${key} runtime=${runtime} perfil=${track.profile} solicitado=<automatico> resuelto='${model.model.length > 0 ? model.model : '<heredado>'}'`,
-      )
-      return model.model
+      const resolved = await resolveStageModelPlan({
+        key,
+        agentId: track.agentId,
+        profile: track.profile,
+        runtime,
+        explicit: resolveStageModel(stageModels, key, ''),
+        mappingFile: consumerModelsFile,
+        eventsLog: run.eventsLog,
+        env,
+        now: now(),
+      })
+      if ('error' in resolved) abort(`No se pudo resolver el modelo de ${track.agentId} (perfil ${track.profile}): ${resolved.error}`)
+      return resolved.plan
     }
     const writerModel = await resolveToolingModel('writer')
     const reviewerModel = await resolveToolingModel('reviewer')
@@ -722,8 +722,10 @@ export async function toolingPipeline(deps: ToolingPipelineDeps): Promise<number
     }
     run.writer.effort = await resolveToolingEffort('writer')
     run.reviewer.effort = await resolveToolingEffort('reviewer')
-    run.writer.model = writerModel
-    run.reviewer.model = reviewerModel
+    run.writer.plan = writerModel
+    run.writer.model = writerModel.requested
+    run.reviewer.plan = reviewerModel
+    run.reviewer.model = reviewerModel.requested
 
     if (variant.length > 0) {
       log.log(`Modo variante: '${variant}' -- sin push, sin PR, sin comentario al issue (CA-3); rama queda local`)
@@ -793,7 +795,9 @@ export async function toolingPipeline(deps: ToolingPipelineDeps): Promise<number
 
       track.result = 'running'
       updateStatus(`${stage}-${agent}`, 'running')
-      log.log(`Invocando ${agent} (modelo: ${track.model.length > 0 ? track.model : '<heredado>'})...`)
+      const plan = track.plan
+      if (plan === null) abort(`Modelo de ${agent} sin resolver`)
+      log.log(`Invocando ${agent} (${describeStageModel(plan)})...`)
 
       const onEvent = (event: AgentRunEvent): void => {
         switch (event.kind) {
@@ -832,6 +836,12 @@ export async function toolingPipeline(deps: ToolingPipelineDeps): Promise<number
           case 'resume-unsupported':
             log.warn(`${agent}: runtime sin capacidad de reanudacion; la sonda inicia de cero`)
             break
+          case 'fallback':
+            log.warn(`${agent}: ${event.failureType} con proveedor alterno -- cambiando al modelo de fallback`)
+            break
+          case 'fallback-probed':
+            log.warn(`${agent}: el proveedor alterno no paso la sonda -- el stage sigue con el modelo de fallback`)
+            break
           default:
             break
         }
@@ -850,7 +860,10 @@ export async function toolingPipeline(deps: ToolingPipelineDeps): Promise<number
           stageLog: () => logStage,
           runnerOutput: () => join(run.tmpDir, `${stage}-${agent}.runner.log`),
           extraArgs: ['--events-log', run.eventsLog, '--redact-observability', '--timeout', timeout],
-          model: track.model,
+          model: plan.effective,
+          providerConfig: plan.providerConfig,
+          fallbackModel: plan.fallback,
+          requestedModel: plan.requested,
           effort: track.effort,
           eventsLog: run.eventsLog,
         },

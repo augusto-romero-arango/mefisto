@@ -83,7 +83,7 @@ const HOLD_ENV = { MEFISTO_HOLD_PROBE_SECONDS: '30', MEFISTO_HOLD_MAX_SECONDS: '
 describe('frontera con el runner neutral', () => {
   test('argv exacto con --model condicional; prompt con la linea del resumen y system prompt desatendido', async () => {
     const repo = consumer()
-    const { run, calls, prompts } = await runSteps(repo, HAPPY, { tools: tddTools({ tests: [RED] }) }, ['42', '--models', 'test-writer=vendor/model'])
+    const { run, calls, prompts } = await runSteps(repo, HAPPY, { tools: tddTools({ tests: [RED] }) }, ['42', '--models', 'test-writer=modelo-x'])
     assert.equal(run.code, 0, text(run))
     const args = calls[0] ?? []
     const tmp = dirname(argOf(args, '--prompt-file') ?? '')
@@ -99,7 +99,7 @@ describe('frontera con el runner neutral', () => {
       '--events-log', join(repo.stateDir, 'events.log'),
       '--redact-observability',
       '--timeout', '1800',
-      '--model', 'vendor/model',
+      '--model', 'modelo-x',
     ])
     assert.match(basename(tmp), /^mefisto-tdd\./)
     assert.equal(existsSync(tmp), false, 'el directorio temporal se borra al cerrar')
@@ -107,8 +107,8 @@ describe('frontera con el runner neutral', () => {
     assert.equal(prompts[0]?.endsWith(`PROHIBIDO hacer 'git push' o 'gh pr create' (ni ninguna operacion de publicacion de rama/PR): eso es responsabilidad exclusiva del pipeline, nunca tuya.\n\nAl cerrar este stage, deja tu resumen en: ${summary}`), true)
     for (const call of calls.slice(1)) assert.equal(call.includes('--model'), false, 'el override es solo del test-writer')
     for (const name of ['claude', 'bypassPermissions']) assert.equal(args.join(' ').includes(name), false)
-    assert.match(text(run), /\] Modelos por stage \(--models\): test-writer=vendor\/model\n/)
-    assert.match(eventsLog(repo), /MODELS: test-writer runtime=guion perfil=balanced solicitado='vendor\/model' resuelto='vendor\/model' \(override --models\)\n/)
+    assert.match(text(run), /\] Modelos por stage \(--models\): test-writer=modelo-x\n/)
+    assert.match(eventsLog(repo), /MODELS: test-writer runtime=guion perfil=balanced solicitado='modelo-x' resuelto='modelo-x' \(override --models\)\n/)
   })
 
   test('el resumen que solo quedo en la ruta legacy llega al PR', async () => {
@@ -382,5 +382,18 @@ describe('status durante la corrida', () => {
     assert.equal(raw?.runtime, 'guion')
     assert.deepEqual(Object.keys(raw ?? {}), ['issue', 'title', 'pipeline', 'variant', 'identity', 'runtime', 'started', 'stage', 'state', 'updated', 'worktree', 'log', 'agents', 'tests', 'pr', 'last_error', 'hold'])
     assert.equal(BRANCH, 'worktree-issue-42-registrar-turno')
+  })
+})
+
+describe('proveedor alterno por stage (MEF-ADR-0058)', () => {
+  test('[CA-2] un perfil con un proveedor no declarado no pasa proveedor/modelo crudo: cae al default con FALLBACK', async () => {
+    const repo = consumer({ '.mefisto/models.json': `${JSON.stringify({ guion: { profiles: { balanced: 'omlx/Qwen', deep: 'omlx/Qwen' } } })}\n` })
+    const { run, calls } = await runSteps(repo, HAPPY, { tools: tddTools({ tests: [RED] }) })
+    assert.equal(run.code, 0, text(run))
+    for (const args of calls) {
+      assert.equal(args.includes('--model'), false, 'el fallback hereda el modelo')
+      assert.equal(args.includes('--provider-config'), false)
+    }
+    assert.match(eventsLog(repo), /\] FALLBACK: test-writer omlx\/Qwen -> <heredado> \(proveedor 'omlx' no declarado en guion\.providers\)\n/)
   })
 })

@@ -106,3 +106,9 @@ export function agentEventsCompletedSuccessfully(eventsFile: string): boolean {
     return get(last, 'type') === 'run.completed' && get(last, 'status') === 'success'
   })
 }
+
+/** `true` si el intento trae `model.fallback`: el runner sondeo al proveedor alterno y corrio con el fallback. */
+export function agentEventsModelFallback(eventsFile: string): boolean {
+  const events = slurp(eventsFile)
+  return events !== null && events.some((event) => get(event, 'type') === 'model.fallback')
+}
