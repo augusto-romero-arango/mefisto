@@ -92,6 +92,7 @@ No exige `dom:` ni `## Modelo de eventos`: el repo de Mefisto no tiene dominios.
 ### 7. Presupuesto de tiempo
 
 - Los gates corren en el orquestador, fuera del watchdog de cada agente: suman tiempo de pared (entre 1,5 y 3 min en el peor caso con la linea base de arriba) pero no provocan timeouts de agente.
+- `tsc` (TypeScript 7) tarda 0,22 s en tibio sobre los 397 archivos del tsconfig interno (medido el 2026-12-06): el typecheck corre en cada stage sin pesar en el presupuesto.
 - Partir el writer en test-writer + implementer da a cada mitad su propio timeout; el costo es un agente mas por corrida (unos 3 min de p50 con el default).
 - La duracion de cada gate se registra en las metricas del stage y en la tabla del PR. Criterio de exito, medido por modelo (default y alterno por separado): p95 de cada stage TDD por debajo de 1200 s y no mas casos por encima de 1500 s que la linea base de tooling.
 
