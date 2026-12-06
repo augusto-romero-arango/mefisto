@@ -160,6 +160,17 @@ describe('argumentos', () => {
     assert.equal(spec?.title, 'mefisto-tooling #872 (experimento-a)')
   })
 
+  test('--timeouts se reenvia tras --models y antes de --variant; --batch lo rechaza (MEF-ADR-0059)', async () => {
+    const run = await runHerdr(['--tooling', '872', '--timeouts', 'writer=3600', '--models', 'writer=sonnet', '--variant', 'a'])
+    assert.equal(run.code, 0, run.err)
+    assert.deepEqual(lastSpec(run.fake)?.command.slice(1), ['872', '--models', 'writer=sonnet', '--timeouts', 'writer=3600', '--variant', 'a'])
+    const missing = await runHerdr(['--tooling', '872', '--timeouts'])
+    assert.ok(missing.err.includes('Falta el valor de --timeouts'), missing.err)
+    const batch = await runHerdr(['--batch', '872', '873', '--timeouts', 'writer=60'])
+    assert.ok(batch.err.includes('no es valido con --batch'), batch.err)
+    assert.equal(batch.fake.count('herdr pane run'), 0)
+  })
+
   test('argumentos faltantes abortan con mensaje claro', async () => {
     for (const [argv, message] of [
       [['--tooling'], 'Falta el numero de issue'],

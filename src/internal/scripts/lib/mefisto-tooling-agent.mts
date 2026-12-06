@@ -1,5 +1,5 @@
-// Invocacion de un agente del pipeline interno de tooling: lanza el runner neutral como proceso
-// y aplica la politica propia de este pipeline. Un PROVIDER_UNAVAILABLE se reintenta con espera
+// Invocacion de un agente de un pipeline interno (tooling o TDD): lanza el runner neutral como
+// proceso y aplica la politica de los pipelines internos. Un PROVIDER_UNAVAILABLE se reintenta con espera
 // corta y worktree restaurado; un RATE_LIMIT, o un PROVIDER_UNAVAILABLE que agoto esos reintentos,
 // espera (hold) con su propio techo y reanuda la sesion truncada cuando el runtime lo soporta
 // (MEF-ADR-0051). Un fallo que deja trabajo confiable no aborta el stage. En un stage con
@@ -30,7 +30,8 @@ import {
 import { computeStageMetrics, deriveStageLogFromStream } from './mefisto-stage-metrics.mts'
 import { resumePrompt } from './mefisto-tooling-texts.mts'
 
-export type AgentRole = 'writer' | 'reviewer'
+/** Clave del rol del stage: `writer`, `reviewer`, `test-writer`, `implementer`. */
+export type AgentRole = string
 
 /** Modelo de un rol, ya resuelto: lo pedido, lo que corre primero, el proveedor alterno y el fallback. */
 export interface StageModel {
@@ -58,7 +59,14 @@ export interface ToolingAgentContext {
   /** Issue, con el sufijo de la variante si la hay. */
   issueLogTag: string
   systemFile: string
-  timeout: string
+  /** Prefijo de logs, metricas y prompts; por defecto `mefisto-tooling`. */
+  pipeline?: string
+  /** Rol de la clave de agente de un stage; por defecto `reviewer` o `writer` (el merge corre como writer). */
+  roleOf?: (agent: string) => AgentRole
+  /** Id neutral del agente de un rol; por defecto `mefisto-<rol>`. */
+  agentIdOf?: (role: AgentRole) => string
+  /** Segundos del watchdog: uno para todos o por rol (MEF-ADR-0059 decision 6). */
+  timeout: string | ((role: AgentRole) => string)
   model: (role: AgentRole) => StageModel
   effort: (role: AgentRole) => string
   /** Para los reintentos y la espera: `MEFISTO_AGENT_*` y `MEFISTO_HOLD_*`. */
@@ -137,7 +145,8 @@ export async function runToolingAgent(
   const { log, env } = ctx
   const epoch = (): number => Math.floor(ctx.now().getTime() / 1000)
   const event = (text: string): void => appendEventsLine(ctx.eventsLog, `[${clockTime(ctx.now())}]${text}`)
-  const name = `mefisto-tooling-stage-${stage}-${agent}-${ctx.timestamp}-issue-${ctx.issueLogTag}`
+  const pipeline = ctx.pipeline ?? 'mefisto-tooling'
+  const name = `${pipeline}-stage-${stage}-${agent}-${ctx.timestamp}-issue-${ctx.issueLogTag}`
   const logBase = join(ctx.logDir, name)
   const logStage = `${logBase}.log`
   const streamFile = `${logBase}.stream.jsonl`
@@ -148,7 +157,7 @@ export async function runToolingAgent(
   const metricsFile = join(
     ctx.pipelineDir,
     'metrics',
-    `mefisto-tooling-${ctx.timestamp}-issue-${ctx.issueLogTag}-stage-${stage}-${agent}.json`,
+    `${pipeline}-${ctx.timestamp}-issue-${ctx.issueLogTag}-stage-${stage}-${agent}.json`,
   )
   const summaryFile = join(ctx.worktree, '.mefisto', 'pipeline', 'summaries', `stage-${stage}-${agent}.md`)
   mkdirSync(dirname(promptFile), { recursive: true })
@@ -156,11 +165,12 @@ export async function runToolingAgent(
   writeFileSync(promptFile, prompt)
 
   const start = epoch()
-  event(` === MEFISTO-TOOLING STAGE ${stage}: ${agent} ===`)
+  event(` === ${pipeline.toUpperCase()} STAGE ${stage}: ${agent} ===`)
 
-  // El stage de resolucion de conflictos corre como writer: mismo agente, modelo y effort.
-  const role: AgentRole = agent === 'reviewer' ? 'reviewer' : 'writer'
-  const agentId = role === 'reviewer' ? 'mefisto-reviewer' : 'mefisto-writer'
+  // El stage de resolucion de conflictos corre con el rol que lo resuelve: mismo agente, modelo y effort.
+  const role: AgentRole = (ctx.roleOf ?? ((key: string) => (key === 'reviewer' ? 'reviewer' : 'writer')))(agent)
+  const agentId = (ctx.agentIdOf ?? ((key: AgentRole) => `mefisto-${key}`))(role)
+  const timeout = typeof ctx.timeout === 'string' ? ctx.timeout : ctx.timeout(role)
   const plan = ctx.model(role)
   const effort = ctx.effort(role)
   let providerActive = plan.providerConfig.length > 0
@@ -254,7 +264,7 @@ export async function runToolingAgent(
       '--events-log',
       ctx.eventsLog,
       '--timeout',
-      ctx.timeout,
+      timeout,
     ]
     if (currentModel.length > 0) args.push('--model', currentModel)
     if (effort.length > 0) args.push('--effort', effort)

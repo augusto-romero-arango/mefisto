@@ -20,6 +20,11 @@
       "levels": {
         "<quick|light|standard|thorough|exhaustive>": "<nivel-nativo>"
       }
+    },
+    "timeouts": {
+      "agents": {
+        "<agent-id>": "<segundos-entero-positivo>"
+      }
     }
   }
 }

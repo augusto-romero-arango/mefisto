@@ -25,6 +25,14 @@ hook del adaptador Claude, y los tests internos.
 (issue #871) y `mefisto-herdr-pipeline.mts` (issue #872) lo siguieron a este mismo
 layout.
 
+## Motor de los pipelines internos
+
+`lib/mefisto-internal-pipeline.mts` es el motor comun de los pipelines internos
+(MEF-ADR-0059): argumentos, runtime, modelo, effort y timeout por stage, issue,
+worktree, gates de scope, neutralidad y changelog, sync con main, PR, status,
+historial y limpieza. Cada pipeline declara sus roles en orden de stage y el cuerpo
+de sus stages; `mefisto-tooling-pipeline.mts` es el primero.
+
 ## Suite completa
 
 La suite completa es `tsc` mas `node --test` con los globs de los `*.test.mts`

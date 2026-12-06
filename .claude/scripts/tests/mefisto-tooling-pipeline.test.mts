@@ -71,12 +71,12 @@ function runDouble(repo: Mefisto, argv: string[], steps: GuionStep[], options: R
 const LEAK = `---\n{"id": "fx-leak", "kind": "agent", "effort": "standard", "${'mo'}del": "${'son'}net"}\n---\n\nFuga de neutralidad.\n`
 
 describe('guardas previas', () => {
-  test('sin argumentos muestra el uso, menciona --models y --variant, y sale con 1', async () => {
+  test('sin argumentos muestra el uso, menciona --models, --timeouts y --variant, y sale con 1', async () => {
     const run = await runMefistoTooling(mefisto(), [])
     assert.equal(run.code, 1)
     assert.equal(
       run.out,
-      "Uso: src/internal/scripts/mefisto-tooling-pipeline.mts [--issue NUM | NUM] [--from-stage N] [--models 'agente=modelo[,agente=modelo...]'] [--variant <label>]\n",
+      "Uso: src/internal/scripts/mefisto-tooling-pipeline.mts [--issue NUM | NUM] [--from-stage N] [--models 'agente=modelo[,agente=modelo...]'] [--timeouts 'agente=segundos[,agente=segundos...]'] [--variant <label>]\n",
     )
   })
 
@@ -473,6 +473,45 @@ describe('modelos y effort por stage', () => {
   })
 })
 
+describe('timeout por stage (MEF-ADR-0059 decision 6)', () => {
+  const timeoutsOf = async (repo: Mefisto, argv: string[], env: NodeJS.ProcessEnv = {}): Promise<{ run: PipelineRun; timeouts: string[] }> => {
+    const double = runnerDouble([WRITER, REVIEWER])
+    const timeouts: string[] = []
+    const launchRunner: LaunchRunner = (args, logFile) => {
+      timeouts.push(args[args.indexOf('--timeout') + 1] ?? '')
+      return double.launch(args, logFile)
+    }
+    const run = await runMefistoTooling(repo, argv, { env, deps: { launchRunner } })
+    return { run, timeouts }
+  }
+
+  test('--timeouts fija el de un stage y deja el global en los demas', async () => {
+    const repo = mefisto()
+    const { run, timeouts } = await timeoutsOf(repo, ['42', '--timeouts', 'writer=3600'], { MEFISTO_AGENT_TIMEOUT_SECONDS: '900' })
+    assert.equal(run.code, 0, run.err)
+    assert.deepEqual(timeouts, ['3600', '900'])
+    assert.match(out(run), /\] Timeouts por stage \(--timeouts\): writer=3600\n/)
+    assert.match(eventsLog(repo), /\] TIMEOUTS: writer -> 3600s \(--timeouts\)\n/)
+  })
+
+  test('timeouts.agents de models.json aplica a su agente', async () => {
+    const repo = mefisto()
+    writeFiles(repo.root, { '.mefisto/models.json': '{"guion":{"timeouts":{"agents":{"mefisto-reviewer":2400}}}}' })
+    const { run, timeouts } = await timeoutsOf(repo, ['42'])
+    assert.equal(run.code, 0, run.err)
+    assert.deepEqual(timeouts, ['1800', '2400'])
+    assert.match(eventsLog(repo), /\] TIMEOUTS: reviewer -> 2400s \(models\.json\)\n/)
+  })
+
+  test('--timeouts malformado aborta antes del worktree', async () => {
+    const repo = mefisto()
+    const run = await runMefistoTooling(repo, ['42', '--timeouts', 'writer=0'])
+    assert.equal(run.code, 1)
+    assert.ok(errText(run).startsWith("x ERROR: --timeouts mal formado: entrada 'writer=0': los segundos deben ser un entero positivo\n"), errText(run))
+    assert.equal(existsSync(join(repo.root, '.mefisto', 'worktrees')), false)
+  })
+})
+
 describe('effort de cada agente desde su fuente neutral', () => {
   const AGENTS = join(REPO_ROOT, 'src', 'internal', 'agents')
   const LEVELS = '"levels":{"light":"fake-light","standard":"fake-standard","thorough":"fake-thorough"}'
@@ -585,16 +624,17 @@ describe('gate de neutralidad de runtime', () => {
   })
 
   test('cableado: en cada stage, gate de scope, gate de neutralidad y commit de seguridad, en ese orden', () => {
+    const engine = readFileSync(join(REPO_ROOT, 'src', 'internal', 'scripts', 'lib', 'mefisto-internal-pipeline.mts'), 'utf8')
+    assert.ok(engine.includes("[join(SCRIPTS_DIR, 'mefisto-neutrality-gate.mts'), '--root', worktree]"))
     const source = readFileSync(join(REPO_ROOT, 'src', 'internal', 'scripts', 'mefisto-tooling-pipeline.mts'), 'utf8')
-    assert.ok(source.includes("[join(SCRIPT_DIR, 'mefisto-neutrality-gate.mts'), '--root', worktree]"))
     for (const [stage, role] of [
       ['1', 'writer'],
       ['2', 'reviewer'],
     ]) {
       const block = source.slice(source.indexOf(`log.header('Stage ${stage}:`))
-      const scope = block.indexOf('scopeViolated()')
-      const gate = block.indexOf(`runNeutralityGate('${stage}', '${role}')`)
-      const commit = block.indexOf(`autoCommit('${role}'`)
+      const scope = block.indexOf('ctx.scopeViolated()')
+      const gate = block.indexOf(`ctx.runNeutralityGate('${stage}', '${role}')`)
+      const commit = block.indexOf(`ctx.autoCommit('${role}'`)
       assert.ok(scope !== -1 && scope < gate && gate < commit, `stage ${stage}: ${scope} ${gate} ${commit}`)
     }
   })
@@ -875,22 +915,24 @@ describe('sincronizacion con main', () => {
 
 describe('repo real', () => {
   test('runtime, modelos y runner salen de src/runtime/', () => {
-    const source = readFileSync(join(REPO_ROOT, 'src', 'internal', 'scripts', 'mefisto-tooling-pipeline.mts'), 'utf8')
-    assert.ok(source.includes("from '../../runtime/lib/mefisto-runtime.mts'"))
-    assert.ok(source.includes("from '../../runtime/lib/mefisto-models.mts'"))
+    const source = readFileSync(join(REPO_ROOT, 'src', 'internal', 'scripts', 'lib', 'mefisto-internal-pipeline.mts'), 'utf8')
+    assert.ok(source.includes("from '../../../runtime/lib/mefisto-runtime.mts'"))
+    assert.ok(source.includes("from '../../../runtime/lib/mefisto-models.mts'"))
     assert.ok(source.includes("'runtime', 'mefisto-run-agent.mts'"))
   })
 
   test('el gate de changelog es solo de fragmentos: nada del gate viejo sobre CHANGELOG.md', () => {
-    const source = readFileSync(join(REPO_ROOT, 'src', 'internal', 'scripts', 'mefisto-tooling-pipeline.mts'), 'utf8')
+    const source = readFileSync(join(REPO_ROOT, 'src', 'internal', 'scripts', 'lib', 'mefisto-internal-pipeline.mts'), 'utf8')
     assert.ok(source.includes('changelogFragmentAdded(worktree, snapshot'))
     assert.ok(source.includes('changesRequireChangelog(worktree, snapshot'))
     assert.doesNotMatch(source, /check_unreleased_touched|detect_misplaced_changelog_entry|checkUnreleased/)
   })
 
   test('el pipeline no inyecta ni revierte .claude/settings.json', () => {
-    const source = readFileSync(join(REPO_ROOT, 'src', 'internal', 'scripts', 'mefisto-tooling-pipeline.mts'), 'utf8')
-    assert.equal(source.includes("'.claude/settings.json'"), false)
+    for (const file of [['mefisto-tooling-pipeline.mts'], ['lib', 'mefisto-internal-pipeline.mts']]) {
+      const source = readFileSync(join(REPO_ROOT, 'src', 'internal', 'scripts', ...file), 'utf8')
+      assert.equal(source.includes("'.claude/settings.json'"), false)
+    }
     assert.equal(readdirSync(join(REPO_ROOT, '.claude')).includes('settings.json'), true)
   })
 })

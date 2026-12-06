@@ -302,7 +302,7 @@ extra puede quedar sin commitear (lo juzga `agentWorkIsTrustworthy`).
 
 `validateModelsMapping` de `lib/mefisto-models.mts` valida el mapping abierto
 que entrega cada caller; `resolveModel` y `resolveEffort` lo resuelven. La forma es `<runtime-id> -> {profiles,
-agents, efforts, providers}` (las cuatro claves opcionales); `profiles` solo admite `fast`,
+agents, efforts, providers, timeouts}` (las cinco claves opcionales); `profiles` solo admite `fast`,
 `balanced` y `deep`, y cada modelo es un string no vacio (se preservan
 espacios). `models.example.json` usa
 placeholders y no declara un conjunto cerrado de runtimes.
@@ -359,6 +359,15 @@ caller (vacio o fuera del vocabulario devuelve `{error}`). Precedencia del
 valor nativo: `efforts.levels[<nivel>]` > `defaultEffort` del adaptador
 (quick->low, light->medium, standard->high, thorough->xhigh, exhaustive->max en
 el adaptador de Claude Code) > vacio (heredar).
+
+### Bloque `timeouts`
+
+Cada runtime admite `timeouts.agents.<agent-id>`: segundos (entero positivo) del
+watchdog del stage que corre ese agente. `resolveTimeout({runtime, agentId,
+mappingFile?})` devuelve `{seconds}` (`null` si el mapping no lo fija) o
+`{error}`. Lo leen los pipelines internos con la precedencia `--timeouts` >
+`timeouts.agents[<id>]` > `MEFISTO_AGENT_TIMEOUT_SECONDS` > 1800 (MEF-ADR-0059
+decision 6).
 
 ### Effort en conversaciones
 

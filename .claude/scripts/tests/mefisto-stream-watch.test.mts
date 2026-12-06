@@ -628,6 +628,16 @@ describe('[J] streamHeader deriva issue, stage y agente del nombre', () => {
     assert.ok(streamHeader(join('x', retry), PLAIN).startsWith(`=== ${retry} ===\n`))
   })
 
+  test('J-4: el pipeline TDD y los agentes con guion (MEF-ADR-0059)', () => {
+    const file = join('x', 'mefisto-tdd-stage-1-test-writer-20261206-100000-issue-7.events.jsonl')
+    assert.equal(streamHeader(file, PLAIN), `=== issue #7 -- stage 1 (test-writer) -- 20261206-100000 ===\n${file}\n`)
+  })
+
+  test('J-5: el stage de correccion de neutralidad conserva su sufijo', () => {
+    const file = join('x', 'mefisto-tooling-stage-1-fix-writer-20260729-100000-issue-434.events.jsonl')
+    assert.ok(streamHeader(file, PLAIN).includes('stage 1-fix (writer)'))
+  })
+
   test('el encabezado va en cian, con el titulo en negrita', () => {
     const esc = '\u001b['
     assert.equal(

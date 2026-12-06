@@ -55,19 +55,33 @@ function effortsErrors(config: JsonObject, runtime: string): string[] {
   ]
 }
 
-/** Motivos `<ruta>: <motivo>` por los que `mapping` no es un mapping runtime -> {profiles, agents, efforts, providers}. */
+function timeoutsErrors(config: JsonObject, runtime: string): string[] {
+  if (!Object.hasOwn(config, 'timeouts')) return []
+  const timeouts = config.timeouts ?? null
+  const path = `${runtime}.timeouts`
+  if (!isObject(timeouts)) return [`${path}: ${OBJECT}`]
+  return [
+    ...unknownFields(timeouts, path, ['agents']),
+    ...sectionErrors(timeouts, 'agents', path, (_agent, value, at) =>
+      typeof value === 'number' && Number.isInteger(value) && value > 0 ? [] : [`${at}: se esperaba un entero positivo de segundos`],
+    ),
+  ]
+}
+
+/** Motivos `<ruta>: <motivo>` por los que `mapping` no es un mapping runtime -> {profiles, agents, efforts, providers, timeouts}. */
 export function validateModelsMapping(mapping: Json): string[] {
   if (!isObject(mapping)) return [`.: ${OBJECT}`]
   return Object.entries(mapping).flatMap(([runtime, config]) => {
     if (!isRuntimeId(runtime)) return [`${runtime}: id de runtime invalido`]
     if (!isObject(config)) return [`${runtime}: ${OBJECT}`]
     return [
-      ...unknownFields(config, runtime, ['profiles', 'agents', 'efforts', 'providers']),
+      ...unknownFields(config, runtime, ['profiles', 'agents', 'efforts', 'providers', 'timeouts']),
       ...sectionErrors(config, 'profiles', runtime, (profile, value, at) =>
         MODEL_PROFILES.includes(profile) ? modelErrors(value, at) : [`${at}: perfil desconocido`],
       ),
       ...sectionErrors(config, 'agents', runtime, (_agent, value, at) => modelErrors(value, at)),
       ...effortsErrors(config, runtime),
+      ...timeoutsErrors(config, runtime),
       // Una entrada mal formada de `providers` no invalida el mapping: se reporta al descomponer.
       ...sectionErrors(config, 'providers', runtime, () => []),
     ]
@@ -289,4 +303,24 @@ export async function resolveEffort(request: EffortRequest): Promise<EffortResol
   const effort = fallback(level, env)
   if (effort === null) return { error: `runtime_${runtime}_default_effort: no acepta el nivel '${level}'` }
   return { effort }
+}
+
+export interface TimeoutRequest {
+  runtime: string
+  agentId: string
+  mappingFile?: string
+}
+
+export type TimeoutResolution = { seconds: number | null } | { error: string }
+
+/** Timeout de un agente en `timeouts.agents[<id>]`; `null` si el mapping no lo fija (MEF-ADR-0059 decision 6). */
+export function resolveTimeout(request: TimeoutRequest): TimeoutResolution {
+  const read = readModelsMapping(request.mappingFile ?? '')
+  if ('error' in read) return read
+  let current: Json = read.mapping
+  for (const key of [request.runtime, 'timeouts', 'agents', request.agentId]) {
+    if (!isObject(current) || !Object.hasOwn(current, key)) return { seconds: null }
+    current = current[key] ?? null
+  }
+  return { seconds: typeof current === 'number' ? current : null }
 }

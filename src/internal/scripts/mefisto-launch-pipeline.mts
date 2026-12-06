@@ -68,7 +68,7 @@ const { red: RED, green: GREEN, yellow: YELLOW, blue: BLUE, bold: BOLD, reset: N
 
 export function usage(self: string): string {
   return [
-    `Uso: node ${self} --tooling <issue> [--from-stage N] [--models 'agente=modelo[,...]'] [--variant <label>]`,
+    `Uso: node ${self} --tooling <issue> [--from-stage N] [--models 'agente=modelo[,...]'] [--timeouts 'agente=segundos[,...]'] [--variant <label>]`,
     `     node ${self} --batch <issue1> <issue2> ...`,
     '',
     `  Modo de UI (MEFISTO_UI). ${VALID_UI_MODES}`,
@@ -97,6 +97,11 @@ export function usage(self: string): string {
     '                  src/runtime/contract/models.example.json (issue #1072) para la',
     '                  forma de los ids por runtime.',
     '',
+    "  --timeouts 'agente=segundos[,...]'  (MEF-ADR-0059) Timeout del",
+    '                  watchdog de un stage puntual; gana a timeouts.agents de',
+    '                  .mefisto/models.json y a MEFISTO_AGENT_TIMEOUT_SECONDS.',
+    '                  Solo valido con --tooling.',
+    '',
     '  --variant <label>  (issue #711, corridas paralelas del mismo issue)',
     '                  Corre el MISMO issue en un worktree/rama propios',
     '                  (sufijo -<label>), sin push, sin PR y sin mutar el',
@@ -112,16 +117,17 @@ export function usage(self: string): string {
 export interface WrapperFlags {
   fromStage: string[]
   models: string[]
+  timeouts: string[]
   variant: string[]
   remaining: string[]
 }
 
-/** Saca --from-stage, --models y --variant de cualquier posicion; el resto queda en orden. */
+/** Saca --from-stage, --models, --timeouts y --variant de cualquier posicion; el resto queda en orden. */
 export function extractWrapperFlags(args: readonly string[], abort: (msg: string) => never): WrapperFlags {
-  const flags: WrapperFlags = { fromStage: [], models: [], variant: [], remaining: [] }
+  const flags: WrapperFlags = { fromStage: [], models: [], timeouts: [], variant: [], remaining: [] }
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] as string
-    if (arg === '--from-stage' || arg === '--models' || arg === '--variant') {
+    if (arg === '--from-stage' || arg === '--models' || arg === '--timeouts' || arg === '--variant') {
       i++
       const value = args[i] ?? ''
       if (value === '') abort(`Falta el valor de ${arg}`)
@@ -130,6 +136,8 @@ export function extractWrapperFlags(args: readonly string[], abort: (msg: string
         flags.fromStage = [arg, value]
       } else if (arg === '--models') {
         flags.models = [arg, value]
+      } else if (arg === '--timeouts') {
+        flags.timeouts = [arg, value]
       } else {
         flags.variant = [arg, value]
       }
@@ -182,6 +190,9 @@ export async function mefistoLaunchPipeline(ctx: MefistoLaunchContext): Promise<
       if (flags.models.length > 0) {
         abort("--models no es valido con --batch (seria ambiguo sobre varios issues). Usa --tooling <issue> --models 'agente=modelo' para un unico issue.")
       }
+      if (flags.timeouts.length > 0) {
+        abort("--timeouts no es valido con --batch (seria ambiguo sobre varios issues). Usa --tooling <issue> --timeouts 'agente=segundos' para un unico issue.")
+      }
       if (flags.variant.length > 0) {
         abort('--variant no es valido con --batch (seria ambiguo sobre varios issues). Usa --tooling <issue> --variant <label> para un unico issue.')
       }
@@ -221,6 +232,7 @@ export async function mefistoLaunchPipeline(ctx: MefistoLaunchContext): Promise<
         issue as string,
         ...flags.fromStage,
         ...flags.models,
+        ...flags.timeouts,
         ...flags.variant,
       ])
       report(`Pipeline mefisto-tooling iniciado para issue #${issue}`, reportLog, issue as string)
