@@ -27,13 +27,14 @@ export interface BatchRepo {
   callsFile: string
 }
 
-/** Repo minimo con la forma del de Mefisto, sus dos eslabones falsos ya empujados a origin/main. */
+/** Repo minimo con la forma del de Mefisto, sus eslabones falsos ya empujados a origin/main. */
 export function newBatchRepo(dir: string, files: Record<string, string> = {}): BatchRepo {
   const repo = newRepo(dir, {
     '.claude-plugin/plugin.json': '{\n  "name": "mefisto",\n  "version": "0.0.0"\n}\n',
     '.gitignore': '.mefisto/\n',
     'marker.txt': 'v1\n',
     'src/internal/scripts/mefisto-tooling-pipeline.mts': CHILD,
+    'src/internal/scripts/mefisto-tdd-pipeline.mts': CHILD,
     'src/internal/scripts/mefisto-validate-batch-deps.mts': CHILD,
     ...files,
   })
@@ -73,6 +74,8 @@ export interface Guion {
 export interface FakeGh {
   /** Body de cada issue para `gh issue view --json body`. */
   bodies: Record<string, string>
+  /** Labels de cada issue para `gh issue view --json labels`; sin entrada, `tipo:tooling`. */
+  labels: Record<string, string[]>
   /** Estado de cada issue; sin entrada, `gh issue view --json state` falla. */
   states: Record<string, string>
   /** Estado de cada PR; sin entrada, `gh pr view --json state` falla. */
@@ -87,7 +90,7 @@ export interface FakeGh {
 }
 
 export function fakeGh(overrides: Partial<FakeGh> = {}): FakeGh {
-  return { bodies: {}, states: {}, prStates: {}, mergeFails: [], mergeShas: {}, calls: [], ...overrides }
+  return { bodies: {}, labels: {}, states: {}, prStates: {}, mergeFails: [], mergeShas: {}, calls: [], ...overrides }
 }
 
 const done = (status: number, stdout = '', stderr = ''): CommandResult => ({ status, stdout, stderr })
@@ -116,6 +119,10 @@ function gh(fake: FakeGh, repo: BatchRepo, merged: Record<string, string>, args:
     return state === undefined ? done(1, '', 'no pull requests found\n') : done(0, `${state}\n`)
   }
   if (command === 'issue view' && json === 'body') return done(0, `${fake.bodies[number] ?? ''}\n`)
+  if (command === 'issue view' && json === 'labels') {
+    const labels = fake.labels[number] ?? ['tipo:tooling']
+    return labels.includes('gh-falla') ? done(1, '', 'HTTP 502\n') : done(0, labels.map((label) => `${label}\n`).join(''))
+  }
   if (command === 'issue view' && json === 'state') {
     const state = fake.states[number]
     return state === undefined ? done(1, '', 'GraphQL: Could not resolve to an Issue\n') : done(0, `${state}\n`)
@@ -197,9 +204,9 @@ export async function runMefistoBatch(repo: BatchRepo, argv: string[], options: 
   return result
 }
 
-/** Issues con que se invoco al pipeline de tooling, en orden. */
-export function pipelineIssues(run: BatchRun): string[] {
-  return run.calls.filter((call) => call.role === 'mefisto-tooling-pipeline').map((call) => (call.args as string[])[0] ?? '')
+/** Issues con que se invoco al pipeline interno `role`, en orden. */
+export function pipelineIssues(run: BatchRun, role = 'mefisto-tooling-pipeline'): string[] {
+  return run.calls.filter((call) => call.role === role).map((call) => (call.args as string[])[0] ?? '')
 }
 
 export function readStatus(repo: BatchRepo): Record<string, unknown> {

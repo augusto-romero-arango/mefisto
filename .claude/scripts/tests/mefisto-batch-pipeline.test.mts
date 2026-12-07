@@ -361,6 +361,40 @@ describe('reconciliacion post-merge', () => {
   })
 })
 
+describe('despacho por label (MEF-ADR-0059)', () => {
+  test('tipo:feature y tipo:refactor corren el pipeline TDD; tipo:tooling, el de tooling; en el orden del batch', async () => {
+    const repo = mefisto()
+    const run = await runMefistoBatch(repo, ['801', '802', '803'], {
+      gh: fakeGh({ labels: { '802': ['estado:listo', 'tipo:feature'], '803': ['tipo:refactor'] } }),
+    })
+    assert.equal(run.code, 0, text(run) + run.err)
+    assert.deepEqual(
+      run.calls.filter((call) => String(call.role).endsWith('-pipeline')).map((call) => `${String(call.role)} ${(call.args as string[])[0]}`),
+      ['mefisto-tooling-pipeline 801', 'mefisto-tdd-pipeline 802', 'mefisto-tdd-pipeline 803'],
+    )
+    assert.ok(text(run).includes('Ejecutando mefisto-tdd-pipeline.mts para issue #802...'))
+    for (const issue of ['801', '802', '803']) assert.match(issueStatus(repo, issue), /^completado \(PR #\d+ mergeado\)$/)
+  })
+
+  test('sin label de tipo: falla sin lanzar nada y el siguiente sigue', async () => {
+    const repo = mefisto()
+    const run = await runMefistoBatch(repo, ['811', '812'], { gh: fakeGh({ labels: { '811': ['estado:listo'] } }) })
+    assert.equal(run.code, 1)
+    assert.deepEqual(pipelineIssues(run), ['812'])
+    assert.deepEqual(pipelineIssues(run, 'mefisto-tdd-pipeline'), [])
+    assert.equal(issueStatus(repo, '811'), 'ERROR: sin label tipo:tooling, tipo:feature ni tipo:refactor: no se lanza ningun pipeline (MEF-ADR-0059)')
+    assert.ok(text(run).includes('Fallidos: 1'))
+  })
+
+  test('labels ilegibles: el issue falla sin lanzar nada', async () => {
+    const repo = mefisto()
+    const run = await runMefistoBatch(repo, ['821'], { gh: fakeGh({ labels: { '821': ['gh-falla'] } }) })
+    assert.equal(run.code, 1)
+    assert.deepEqual(pipelineIssues(run), [])
+    assert.match(issueStatus(repo, '821'), /^ERROR: no se pudieron leer los labels del issue #821/)
+  })
+})
+
 describe('raiz ejecutable aislada', () => {
   test('writer y reviewer usan la misma maquinaria aunque el lanzador cambie, y el siguiente recibe la mergeada', async () => {
     const repo = mefisto()

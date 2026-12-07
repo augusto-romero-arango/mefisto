@@ -1,6 +1,7 @@
-// Hijo falso del batch interno. Se copia al repo de prueba como `mefisto-tooling-pipeline.mts` y como
-// `mefisto-validate-batch-deps.mts`; anota cada invocacion en el archivo de llamadas y sigue el
-// guion de `MEFISTO_BATCH_GUION` para su primer argumento (issue) o para el PR que reconcilia.
+// Hijo falso del batch interno. Se copia al repo de prueba como `mefisto-tooling-pipeline.mts`,
+// `mefisto-tdd-pipeline.mts` y `mefisto-validate-batch-deps.mts`; anota cada invocacion en el
+// archivo de llamadas y sigue el guion de `MEFISTO_BATCH_GUION` para su primer argumento (issue)
+// o para el PR que reconcilia.
 
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
