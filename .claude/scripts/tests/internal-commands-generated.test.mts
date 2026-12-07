@@ -15,7 +15,7 @@ import { runValidator } from '../../../src/internal/scripts/validate-internal-ar
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 
 const COMMAND_IDS = ['mefisto-plan', 'mefisto-bug', 'mefisto-bitacora', 'mefisto-fix-review']
-const EXEC_COMMAND_IDS = ['mefisto-tooling', 'mefisto-sequential', 'mefisto-merge', 'mefisto-release']
+const EXEC_COMMAND_IDS = ['mefisto-tooling', 'mefisto-implement', 'mefisto-sequential', 'mefisto-merge', 'mefisto-release']
 const ALL_IDS = [...COMMAND_IDS, ...EXEC_COMMAND_IDS]
 
 const sourcePath = (id: string): string => join(REPO_ROOT, 'src', 'internal', 'commands', `${id}.md`)
@@ -99,6 +99,7 @@ describe('adaptadores generados de los comandos', () => {
     ['mefisto-bitacora', 'haiku'],
     ['mefisto-fix-review', 'opus'],
     ['mefisto-tooling', 'haiku'],
+    ['mefisto-implement', 'haiku'],
     ['mefisto-sequential', 'haiku'],
     ['mefisto-merge', 'haiku'],
     ['mefisto-release', 'sonnet'],
@@ -115,6 +116,7 @@ describe('adaptadores generados de los comandos', () => {
 
   for (const [id, invocation] of [
     ['mefisto-tooling', 'mefisto-launch-pipeline.mts --tooling $ARGUMENTS'],
+    ['mefisto-implement', 'mefisto-launch-pipeline.mts --tdd $ARGUMENTS'],
     ['mefisto-sequential', 'mefisto-validate-batch-deps.mts <issue1> <issue2> ...'],
     ['mefisto-sequential', 'mefisto-launch-pipeline.mts --batch <issue1> <issue2> ...'],
     ['mefisto-release', 'mefisto-release.mts $ARGUMENTS'],

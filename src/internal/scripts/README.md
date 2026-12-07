@@ -43,9 +43,15 @@ issue `nightly-rojo` con el cuerpo de `mefisto-nightly-report.mts`, que lee el
 No es gate de ningun stage interno: los prompts de `mefisto-tooling-pipeline.mts`
 cierran con `scripts/tests/guards.test.mts` mas los tests del diff.
 
-## Librerias del pipeline TDD interno (MEF-ADR-0059)
+## Pipeline TDD interno (MEF-ADR-0059)
 
-Las piezas que el pipeline TDD interno usa en sus gates, en `lib/`:
+`mefisto-tdd-pipeline.mts` (lo lanza `/mefisto-implement` con `mefisto-launch-pipeline.mts --tdd`)
+corre sobre el mismo motor que tooling (`lib/mefisto-internal-pipeline.mts`): test-writer (rojo),
+implementer (verde) y reviewer (refactor), con sus prompts en `lib/mefisto-tdd-texts.mts`. Los
+agentes dejan sus senales en `.mefisto/pipeline/` del worktree: `no-red-signal.md` (refactor con
+tests de caracterizacion en verde), `blockage-report.md` (el implementer no llego a verde) y
+`refactor-signal.md` con `REMOVED_TESTS=<n>` (tests que retira el reviewer). Las piezas de sus
+gates, en `lib/`:
 
 - `mefisto-test-paths.mts`: que ruta es de test (tests, helpers y fixtures), la
   frontera de lo ejecutable entre `/mefisto-tooling` y TDD, la lista de archivos

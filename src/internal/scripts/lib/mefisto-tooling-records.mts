@@ -225,6 +225,7 @@ export interface ToolingIssue {
   body: string
   /** `true` con el label `cierre:manual`: el PR no cierra el issue. */
   manualClose: boolean
+  labels: string[]
 }
 
 // El bash imprimia estos campos con `print()` de Python.
@@ -259,13 +260,18 @@ export function parseToolingIssue(raw: string): ToolingIssue {
       .map((line) => line.replace(/.*"body":"/, '').replace(/","[^"]*":".*/, '').replaceAll('\\n', '\n').replaceAll('\\r', ''))
       .join('\n'),
   )
-  const labels = field('labels')
+  const rawLabels = field('labels')
+  const labels = Array.isArray(rawLabels)
+    ? rawLabels.flatMap((label) => {
+        const name = typeof label === 'object' && label !== null ? (label as Record<string, unknown>).name : undefined
+        return typeof name === 'string' ? [name] : []
+      })
+    : []
   return {
     state: state === undefined ? 'UNKNOWN' : chomp(pythonText(state)),
     title: title !== undefined ? chomp(pythonText(title)) : rawTitles.length > 0 ? rawTitles.join('\n') : null,
     body: body !== undefined ? chomp(pythonText(body)) : rawBody,
-    manualClose:
-      Array.isArray(labels) &&
-      labels.some((label) => typeof label === 'object' && label !== null && (label as Record<string, unknown>).name === 'cierre:manual'),
+    manualClose: labels.includes('cierre:manual'),
+    labels,
   }
 }

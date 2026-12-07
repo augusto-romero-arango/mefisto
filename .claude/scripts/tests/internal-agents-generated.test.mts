@@ -1,4 +1,4 @@
-// Los cinco agentes internos sobre la fuente neutral (MEF-ADR-0049): fuentes validas y
+// Los agentes internos sobre la fuente neutral (MEF-ADR-0049): fuentes validas y
 // neutrales, y adaptadores versionados que coinciden con lo que la fuente produce.
 
 import assert from 'node:assert/strict'
@@ -21,6 +21,8 @@ const AGENTS: [string, string][] = [
   ['mefisto-historiador', 'balanced'],
   ['mefisto-writer', 'balanced'],
   ['mefisto-reviewer', 'deep'],
+  ['mefisto-test-writer', 'balanced'],
+  ['mefisto-implementer', 'balanced'],
 ]
 const MODEL_OF: Record<string, string> = { fast: 'haiku', balanced: 'sonnet', deep: 'opus' }
 
@@ -43,7 +45,7 @@ describe('fuentes neutrales de los agentes', () => {
     })
   }
 
-  for (const id of ['mefisto-writer', 'mefisto-reviewer']) {
+  for (const id of ['mefisto-writer', 'mefisto-reviewer', 'mefisto-test-writer', 'mefisto-implementer']) {
     test(`${id}: es seleccionable como agente primario (mode: all)`, () => {
       assert.ok(readFileSync(join(AGENTS_DIR, `${id}.md`), 'utf8').includes('"mode": "all"'))
     })

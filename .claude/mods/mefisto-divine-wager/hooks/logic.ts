@@ -9,14 +9,17 @@ export const BATCH_STATUS = `${STATE_DIR}/pipeline-status-mefisto-batch.json`
 /** Senal de parada suave del batch (la misma que escribe /mefisto-batch-stop). */
 export const BATCH_STOP = `${STATE_DIR}/batch-stop`
 
-export const statusPath = (issue: string) =>
-  `${STATE_DIR}/pipeline-status-mefisto-tooling-${issue}.json`
+/** Los pipelines internos de un solo issue: /mefisto-tooling y /mefisto-implement (MEF-ADR-0059). */
+export type InternalPipeline = 'mefisto-tooling' | 'mefisto-tdd'
+
+export const statusPath = (issue: string, pipeline: InternalPipeline = 'mefisto-tooling') =>
+  `${STATE_DIR}/pipeline-status-${pipeline}-${issue}.json`
 
 // El wrapper cuenta solo donde se ejecuta: al inicio de un comando (tras ; && || | ( then do o un salto de
 // linea), con asignaciones de entorno delante. Un texto que lo nombra (un heredoc, un grep, un echo) no lanza nada.
 const AT_COMMAND = String.raw`(?:^|[;&|(\n]|\bthen\b|\bdo\b)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*`
 const WRAPPER = String.raw`(?:node\s+)?\S*mefisto-launch-pipeline\.mts`
-const LAUNCH = new RegExp(`${AT_COMMAND}${WRAPPER}\\s+--tooling\\s+#?(\\d+)`)
+const LAUNCH = new RegExp(`${AT_COMMAND}${WRAPPER}\\s+--(tooling|tdd)\\s+#?(\\d+)`)
 
 const RELEASE_RUN = new RegExp(`${AT_COMMAND}(?:node\\s+)?\\S*mefisto-release\\.mts\\b`)
 
@@ -33,8 +36,16 @@ export function withoutHeredocs(command: string): string {
   return command.replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2[ \t]*(?=\n|$)/g, '<<heredoc')
 }
 
+/** El pipeline y el issue de un `mefisto-launch-pipeline.mts --tooling|--tdd N`. */
+export function launchOf(command: string): { pipeline: InternalPipeline; issue: string } | null {
+  const m = LAUNCH.exec(withoutHeredocs(command))
+  if (!m?.[2]) return null
+  return { pipeline: m[1] === 'tdd' ? 'mefisto-tdd' : 'mefisto-tooling', issue: m[2] }
+}
+
 export function toolingIssueOf(command: string): string | null {
-  return LAUNCH.exec(withoutHeredocs(command))?.[1] ?? null
+  const launch = launchOf(command)
+  return launch?.pipeline === 'mefisto-tooling' ? launch.issue : null
 }
 
 // Cada issue es un argumento completo: el `2` de un `2>&1` posterior no es un issue.
@@ -83,6 +94,7 @@ export function runFromStatus(raw: string, prev: PipelineRun | null): PipelineRu
     pr: s.pr ?? null,
     lastError: s.last_error ?? null,
     eventsFile: prev?.eventsFile ?? null,
+    ...(prev?.pipeline === undefined ? {} : { pipeline: prev.pipeline }),
   }
 }
 
@@ -99,7 +111,7 @@ type HistoryEntry = {
 }
 
 /** La ultima linea del historial de esta corrida: mismo issue, arrancada en o despues de `sinceMs`. */
-export function finishedFromHistory(tail: string, issue: string, sinceMs: number): HistoryEntry | null {
+export function finishedFromHistory(tail: string, issue: string, sinceMs: number, pipeline: InternalPipeline = 'mefisto-tooling'): HistoryEntry | null {
   const lines = tail.split('\n').filter(Boolean).reverse()
   for (const line of lines) {
     let h: HistoryEntry
@@ -108,30 +120,30 @@ export function finishedFromHistory(tail: string, issue: string, sinceMs: number
     } catch {
       continue
     }
-    if (h.pipeline !== 'mefisto-tooling' || String(h.issue) !== issue) continue
+    if (h.pipeline !== pipeline || String(h.issue) !== issue) continue
     if (h.started && stampToMs(h.started) + 1000 < sinceMs) return null
     return h
   }
   return null
 }
 
-const EVENTS = /^mefisto-tooling-stage-(\d+|merge)-([a-z-]+?)-(\d{8}-\d{6})-issue-(\d+)(?:-[^.]+)?(?:\.attempt-\d+)?\.events\.jsonl$/
+const EVENTS = /^(mefisto-tooling|mefisto-tdd)-stage-(\d+(?:-fix)?|merge)-([a-z-]+?)-(\d{8}-\d{6})-issue-(\d+)(?:-[^.]+)?(?:\.attempt-\d+)?\.events\.jsonl$/
 
 export type Entry = { name: string; mtimeMs: number }
 
-export function pickEventsFile(entries: Entry[], issue: string, sinceMs: number): string | null {
+export function pickEventsFile(entries: Entry[], issue: string, sinceMs: number, pipeline: InternalPipeline = 'mefisto-tooling'): string | null {
   let best: Entry | null = null
   for (const entry of entries) {
     const m = EVENTS.exec(entry.name)
-    if (!m || m[4] !== issue) continue
-    if (stampToMs(m[3] ?? '') + 1000 < sinceMs) continue
+    if (!m || m[1] !== pipeline || m[5] !== issue) continue
+    if (stampToMs(m[4] ?? '') + 1000 < sinceMs) continue
     if (!best || entry.mtimeMs > best.mtimeMs) best = entry
   }
   return best?.name ?? null
 }
 
 export function agentOfEventsFile(name: string): string {
-  return EVENTS.exec(name)?.[2] ?? ''
+  return EVENTS.exec(name)?.[3] ?? ''
 }
 
 export const clip = (text: string, max: number) => {
@@ -184,17 +196,36 @@ export function parseEvent(raw: string): LogLine | null {
 
 export type Step = { name: string; mark: 'done' | 'current' | 'failed' | 'pending' }
 
-const STAGES = [
-  { id: 'setup', name: 'setup' },
-  { id: '1-writer', name: 'writer' },
-  { id: '2-reviewer', name: 'reviewer' },
-  { id: 'done', name: 'done' },
-]
+// El merge con main corre con el rol que lo resuelve, despues del ultimo stage: cuenta dentro de el.
+const STAGES: Record<InternalPipeline, { ids: { id: string; name: string }[]; merge: string; last: string }> = {
+  'mefisto-tooling': {
+    ids: [
+      { id: 'setup', name: 'setup' },
+      { id: '1-writer', name: 'writer' },
+      { id: '2-reviewer', name: 'reviewer' },
+      { id: 'done', name: 'done' },
+    ],
+    merge: 'merge-writer',
+    last: '2-reviewer',
+  },
+  'mefisto-tdd': {
+    ids: [
+      { id: 'setup', name: 'setup' },
+      { id: '1-test-writer', name: 'test-writer' },
+      { id: '2-implementer', name: 'implementer' },
+      { id: '3-reviewer', name: 'reviewer' },
+      { id: 'done', name: 'done' },
+    ],
+    merge: 'merge-implementer',
+    last: '3-reviewer',
+  },
+}
 
 export function steps(run: PipelineRun): Step[] {
-  const stage = run.stage === 'merge-writer' ? '2-reviewer' : run.stage
-  const at = Math.max(0, STAGES.findIndex(s => s.id === stage))
-  return STAGES.map((s, i) => {
+  const { ids, merge, last } = STAGES[run.pipeline ?? 'mefisto-tooling']
+  const stage = run.stage === merge ? last : run.stage
+  const at = Math.max(0, ids.findIndex(s => s.id === stage))
+  return ids.map((s, i) => {
     if (run.state === 'completed') return { name: s.name, mark: 'done' }
     if (i < at) return { name: s.name, mark: 'done' }
     if (i === at) return { name: s.name, mark: run.state === 'failed' ? 'failed' : 'current' }
@@ -215,7 +246,7 @@ export function prNumber(pr: string | null): string | null {
   return pr ? (/(\d+)\/?$/.exec(pr)?.[1] ?? null) : null
 }
 
-export type MascotPose = { role: 'desarrollador' | 'revisor'; state: string }
+export type MascotPose = { role: 'desarrollador' | 'tester' | 'revisor'; state: string }
 
 const EDITS = /^(Edit|Write|MultiEdit|NotebookEdit)\b/
 
@@ -223,7 +254,8 @@ const EDITS = /^(Edit|Write|MultiEdit|NotebookEdit)\b/
 export function mascotPose(run: PipelineRun, last: LogLine | undefined): MascotPose {
   if (run.state === 'completed') return { role: 'revisor', state: 'aprobado' }
   if (run.state === 'failed') return { role: 'desarrollador', state: 'error' }
-  const role = run.stage === '2-reviewer' ? 'revisor' : 'desarrollador'
+  // Mismo criterio que roleOfAgent del par publicado (hooks/fausto-blood-pact/logic.ts).
+  const role = /-reviewer$/.test(run.stage) ? 'revisor' : /-test-writer$/.test(run.stage) ? 'tester' : 'desarrollador'
   if (!last || last.kind !== 'tool') return { role, state: 'pensando' }
   if (role === 'revisor' && EDITS.test(last.text)) return { role, state: 'corrigiendo' }
   return { role, state: 'trabajando' }
