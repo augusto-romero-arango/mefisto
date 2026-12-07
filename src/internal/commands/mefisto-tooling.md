@@ -64,13 +64,24 @@ Extrae labels del issue:
 gh issue view $ISSUE_NUM --json labels -q '[.labels[].name] | join(",")'
 ```
 
-Verifica que tenga el label `tipo:tooling`. Si no lo tiene, advierte al usuario:
+Si tiene `tipo:feature` o `tipo:refactor`, **detente** sin preguntar: es codigo y entra por el pipeline TDD interno (MEF-ADR-0059):
+
+```
+El issue #$ISSUE_NUM es tipo:feature/tipo:refactor: el codigo entra por TDD.
+Lanzalo con /mefisto-implement $ISSUE_NUM.
+```
+
+Si no tiene `tipo:tooling`, advierte al usuario:
 
 ```
 Este issue no tiene el label tipo:tooling.
-Mefisto solo procesa issues de tooling con este pipeline.
+Este pipeline solo acepta cambios no ejecutables (docs, ADRs, agentes, comandos, config);
+si el issue toca codigo (.mts, .ts, tests, githooks), etiquetalo tipo:feature o tipo:refactor
+y lanzalo con /mefisto-implement.
 Continuar de todos modos? (s/n)
 ```
+
+Aunque se continue, un gate del pipeline aborta el stage cuyo diff toque codigo ejecutable.
 
 ### 2.5. Verificar label bloqueado
 

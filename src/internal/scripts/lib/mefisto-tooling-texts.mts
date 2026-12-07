@@ -11,6 +11,10 @@ import { formatMinutes } from '../../../../scripts/lib/pipeline/pipeline-pr.mts'
 export const NEUTRALITY_RUNTIME_BLOCK = `NEUTRALIDAD DE RUNTIME:
 Un gate de cierre de stage (reglas R1-R3 de src/internal/scripts/mefisto-neutrality-gate.mts) escanea src/internal/** y los scripts de nivel superior de .claude/scripts/ con grep sobre texto crudo: mencionar un literal prohibido en un comentario, un string o en prosa cuenta igual que usarlo, incluso cuando la frase lo niega o lo desaconseja. Una sola fuga aborta la corrida entera al cierre del stage y se pierde todo el trabajo hecho hasta ahi, asi que revisa el texto que escribes antes de darlo por cerrado. La lista exacta de literales por regla esta en la cabecera de ese script -- R1: alias/ids de modelo y claves de permiso crudas de un runtime concreto; R2: invocaciones directas del CLI de un runtime concreto; R3: rutas y variables de entorno propias de un runtime concreto. Los pocos archivos que hoy los nombran pasan por una excepcion nominal en src/internal/contract/neutrality-allowlist.json, con un motivo que justifica por que esa mencion es correcta y permanente en ese archivo puntual; su fraseo no es un patron replicable en un archivo nuevo. Para referirte a cualquiera de esos conceptos en prosa neutral, cita MEF-ADR-0050 (nunca con variables de entorno ni rutas de un runtime concreto). No resuelvas una fuga anadiendo una excepcion nueva a esa allowlist: registrar una excepcion nueva y usarla son dos PRs distintos, y este no es el de registro (MEF-ADR-0019 seccion E).`
 
+/** Frontera de MEF-ADR-0059: lo que el gate docs-only de cada stage hace cumplir. */
+export const DOCS_ONLY_BLOCK = `FRONTERA DOCS-ONLY (MEF-ADR-0059):
+Este pipeline solo acepta cambios NO ejecutables: Markdown (docs, ADRs, agentes, comandos, skills), fragmentos de changelog.d/, bitacora y JSON de configuracion. No crees, edites ni borres archivos .mts, .ts, .tsx, .mjs, .js, .cjs ni .cts, ni nada bajo src/internal/githooks/; eso incluye tests y helpers de test. Un gate al cierre de cada stage aborta la corrida si el diff toca codigo ejecutable. Si el issue no se puede resolver sin tocar codigo, no lo intentes: dilo en tu resumen de stage, porque necesita tipo:feature o tipo:refactor y entra por /mefisto-implement.`
+
 /**
  * Reemplaza cada aparicion literal de `placeholder`, como `${prompt//\$X/$X}` de bash: sin
  * interpretar `$` en el valor y sobre lo ya reemplazado antes.
@@ -34,7 +38,7 @@ Contexto de la tarea de tooling a implementar:
 
 $ISSUE_CONTEXT
 
-Tu tarea: implementa lo descrito en el issue. Esto es una tarea de TOOLING sobre el propio plugin Mefisto: skills (en commands/), agentes (en agents/), pipelines en TypeScript (en scripts/), hooks (en hooks/), ADRs (en docs/adr/), metadata del plugin (.claude-plugin/), o equivalentes internos en .claude/{commands,agents,scripts}/.
+Tu tarea: implementa lo descrito en el issue. Esto es una tarea de TOOLING sobre el propio plugin Mefisto, solo de artefactos no ejecutables: skills (en commands/), agentes (en agents/), ADRs y documentacion (en docs/), metadata del plugin (.claude-plugin/), o sus equivalentes internos.
 
 ALCANCE DE ESCRITURA PERMITIDO:
 - commands/        (skills publicados)
@@ -55,6 +59,8 @@ ALCANCE DE ESCRITURA PERMITIDO:
 Si el issue requiere escribir en una ruta o tipo de artefacto que NO esta en el listado anterior, verifica antes la allowlist autoritativa: la funcion isPathInMefistoScope de src/internal/scripts/lib/mefisto-scope.mts, tal como esta en main. Es la que el gate del pipeline evalua, y el listado de arriba puede quedarse corto frente a ella. Si la ruta tampoco esta ahi, NO intentes crear archivos en ella aunque el issue lo describa: primero hace falta un PR que la registre en los gates de scope/changelog (ver MEF-ADR-0019, seccion E -- registrar una ruta y usarla son dos PRs distintos, el de registro va primero y no crea archivos bajo la ruta que registra). Reporta ese bloqueo en tu resumen de stage 1 para que el PR de registro se abra antes de continuar con este issue.
 
 NO MODIFIQUES NADA FUERA DE ESE SCOPE. Mefisto no tiene tests/ ni infra/; src/ fuera de internal/, published/ y runtime/ sigue fuera de scope.
+
+${DOCS_ONLY_BLOCK}
 
 CONTEXTO DE EJECUCION:
 - Modo no-interactivo (print mode). No hay un humano al otro lado.
@@ -126,6 +132,8 @@ commands/, agents/, scripts/, hooks/, docs/, .claude-plugin/,
 src/internal/, src/published/, src/runtime/, dist/,
 AGENTS.md, changelog.d/, README.md, CHANGELOG.md, CLAUDE.md, .gitignore, .gitattributes, LICENSE, NOTICE.
 
+${DOCS_ONLY_BLOCK}
+
 CONTEXTO DE EJECUCION:
 - Modo no-interactivo (print mode). DEBES usar Write/Edit directamente.
 - Responder con texto pidiendo aprobacion causa un fallo del pipeline.
@@ -145,7 +153,7 @@ ${NEUTRALITY_RUNTIME_BLOCK}
 Instrucciones:
 1. Verifica que los cambios cumplen con lo pedido en el issue.
 2. Revisa coherencia con las convenciones del proyecto (AGENTS.md, ADRs).
-3. Revisa que los skills/agentes/pipelines modificados sigan los patrones del resto.
+3. Revisa que los skills, agentes y documentos modificados sigan los patrones del resto.
 4. Corrige problemas que encuentres directamente (no solo los reportes).
 5. Haz commit de tus correcciones con mensajes descriptivos.
 6. Verifica que el diff del writer no introduce los literales que describe el bloque NEUTRALIDAD DE RUNTIME bajo src/internal/** ni en los scripts de nivel superior de .claude/scripts/; si aparecen, reformulalos tu mismo en esta misma revision -- nunca los reportes sin corregir ni propongas ampliar la allowlist.

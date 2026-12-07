@@ -102,10 +102,10 @@ Con el diagnostico validado, propone acciones concretas:
 
 ```bash
 # Solo con confirmacion del usuario
-gh issue create --title "Corregir [descripcion]" --body "..." --label "bug,tipo:tooling,estado:listo"
+gh issue create --title "Corregir [descripcion]" --body "..." --label "bug,<tipo>,estado:listo"
 ```
 
-Nota: en Mefisto no aplica el label `dom:` (no hay dominios de negocio). Usa solo `tipo:tooling` y opcionalmente `bug`.
+Nota: en Mefisto no aplica el label `dom:` (no hay dominios de negocio). `<tipo>` es `tipo:feature` si el fix toca codigo ejecutable (`.mts`, `.ts`, tests, githooks: entra por TDD, MEF-ADR-0059) o `tipo:tooling` si solo toca docs, agentes, comandos o config; mas `bug`.
 
 2. **Workarounds inmediatos**: si hay accion urgente, describela pero NO la ejecutes sin confirmacion.
 

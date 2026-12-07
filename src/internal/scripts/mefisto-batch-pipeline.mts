@@ -4,7 +4,8 @@
 //   mefisto-batch-pipeline.mts 42 43 44
 //   mefisto-batch-pipeline.mts 42 43 --stop-on-error
 //
-// Por issue: raiz ejecutable aislada en el SHA verificado de origin/main -> mefisto-tooling-pipeline
+// Por issue: pipeline segun su label (tipo:tooling -> mefisto-tooling, tipo:feature|tipo:refactor ->
+// mefisto-tdd, MEF-ADR-0059) -> raiz ejecutable aislada en el SHA verificado de origin/main -> ese pipeline
 // desde ahi -> URL del PR -> `gh pr merge --squash --delete-branch` -> reconciliacion best-effort
 // de los `bloqueado` liberados -> sync verificado: el merge debe estar en origin/main, de donde nace
 // el siguiente worktree; si solo falla dejar main LOCAL al dia, se avisa y se sigue.
@@ -45,9 +46,11 @@ import {
   holdSecondsInRange,
   newBatchTracker,
   renderBatchStatus,
+  setPipeline,
   setPr,
   setStatus,
 } from './lib/mefisto-batch-records.mts'
+import { resolveInternalPipeline, TDD_TIPOS, TOOLING_TIPO } from './lib/mefisto-pipeline-route.mts'
 import { assertInMefisto, ensureGithooksInstalled } from './lib/mefisto-repo.mts'
 import type { MefistoRepo } from './lib/mefisto-repo.mts'
 
@@ -234,7 +237,7 @@ export async function mefistoBatchPipeline(deps: MefistoBatchDeps): Promise<numb
 
     // --- Cabecera ---
     log.header('mefisto-batch-pipeline --- Procesamiento secuencial de issues internos')
-    log.log('Pipeline: mefisto-tooling (unico pipeline interno de Mefisto)')
+    log.log('Pipeline: por label de cada issue -- tipo:tooling -> mefisto-tooling, tipo:feature|tipo:refactor -> mefisto-tdd (MEF-ADR-0059)')
     log.log(`Runtime activo: ${runtime}`)
     log.log(`Issues a procesar: ${issues.join(' ')}`)
     log.log(
@@ -280,6 +283,21 @@ export async function mefistoBatchPipeline(deps: MefistoBatchDeps): Promise<numb
         log.warn(`Issue #${issue} saltado: depende de #${unmet.dependency} (${unmet.reason}); no se lanza el pipeline.`)
         continue
       }
+      const labels = deps.run('gh', ['issue', 'view', issue, '--json', 'labels', '--jq', '.labels[].name'], { cwd: root, env: childEnv })
+      if (labels.status !== 0) {
+        failIssue(issue, `no se pudieron leer los labels del issue #${issue}: ${(labels.stderr || labels.stdout).trim()}`)
+        failed++
+        stopIfAsked(issue)
+        continue
+      }
+      const route = resolveInternalPipeline(labels.stdout.split('\n').map((label) => label.trim()))
+      if (route.kind === 'skip') {
+        failIssue(issue, `sin label ${TOOLING_TIPO}, ${TDD_TIPOS.join(' ni ')}: no se lanza ningun pipeline (MEF-ADR-0059)`)
+        failed++
+        stopIfAsked(issue)
+        continue
+      }
+      setPipeline(tracker, issue, route.pipeline)
       setStatus(tracker, issue, 'en curso')
 
       // Vive hasta que termine el eslabon entero; la siguiente vuelta lo reemplaza tras el sync.
@@ -289,14 +307,15 @@ export async function mefistoBatchPipeline(deps: MefistoBatchDeps): Promise<numb
         abort(`No se pudo preparar la raiz ejecutable aislada para issue #${issue}; no se lanzo ningun stage. Revisa el log: ${logFileAbs}`)
       }
       const snapshot: ExecutionRoot = executionRoot ?? { path: '', sha: '' }
-      const pipelineScript = join(snapshot.path, 'src', 'internal', 'scripts', 'mefisto-tooling-pipeline.mts')
+      const pipelineFile = `${route.pipeline}-pipeline.mts`
+      const pipelineScript = join(snapshot.path, 'src', 'internal', 'scripts', pipelineFile)
       if (!isFile(pipelineScript)) {
         abort(`El snapshot ${snapshot.sha} no contiene el pipeline interno ejecutable: ${pipelineScript}`)
       }
       log.log(`Snapshot ejecutable para #${issue}: ${snapshot.sha.slice(0, 12)} (${snapshot.path})`)
 
       // --- Stage 1: pipeline interno; el propio pipeline valida que el issue exista y este OPEN ---
-      log.log(`Ejecutando mefisto-tooling-pipeline.mts para issue #${issue}...`)
+      log.log(`Ejecutando ${pipelineFile} para issue #${issue}...`)
       const issueLog = join(logDir, `mefisto-batch-issue-${issue}-${timestamp}.log`)
       touch(issueLog)
 

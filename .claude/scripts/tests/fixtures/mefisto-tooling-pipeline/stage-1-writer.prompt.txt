@@ -7,7 +7,7 @@ Contexto de la tarea de tooling a implementar:
 Cuerpo con $(subshell) y \backslash.
 Segunda linea.
 
-Tu tarea: implementa lo descrito en el issue. Esto es una tarea de TOOLING sobre el propio plugin Mefisto: skills (en commands/), agentes (en agents/), pipelines en TypeScript (en scripts/), hooks (en hooks/), ADRs (en docs/adr/), metadata del plugin (.claude-plugin/), o equivalentes internos en .claude/{commands,agents,scripts}/.
+Tu tarea: implementa lo descrito en el issue. Esto es una tarea de TOOLING sobre el propio plugin Mefisto, solo de artefactos no ejecutables: skills (en commands/), agentes (en agents/), ADRs y documentacion (en docs/), metadata del plugin (.claude-plugin/), o sus equivalentes internos.
 
 ALCANCE DE ESCRITURA PERMITIDO:
 - commands/        (skills publicados)
@@ -28,6 +28,9 @@ ALCANCE DE ESCRITURA PERMITIDO:
 Si el issue requiere escribir en una ruta o tipo de artefacto que NO esta en el listado anterior, verifica antes la allowlist autoritativa: la funcion isPathInMefistoScope de src/internal/scripts/lib/mefisto-scope.mts, tal como esta en main. Es la que el gate del pipeline evalua, y el listado de arriba puede quedarse corto frente a ella. Si la ruta tampoco esta ahi, NO intentes crear archivos en ella aunque el issue lo describa: primero hace falta un PR que la registre en los gates de scope/changelog (ver MEF-ADR-0019, seccion E -- registrar una ruta y usarla son dos PRs distintos, el de registro va primero y no crea archivos bajo la ruta que registra). Reporta ese bloqueo en tu resumen de stage 1 para que el PR de registro se abra antes de continuar con este issue.
 
 NO MODIFIQUES NADA FUERA DE ESE SCOPE. Mefisto no tiene tests/ ni infra/; src/ fuera de internal/, published/ y runtime/ sigue fuera de scope.
+
+FRONTERA DOCS-ONLY (MEF-ADR-0059):
+Este pipeline solo acepta cambios NO ejecutables: Markdown (docs, ADRs, agentes, comandos, skills), fragmentos de changelog.d/, bitacora y JSON de configuracion. No crees, edites ni borres archivos .mts, .ts, .tsx, .mjs, .js, .cjs ni .cts, ni nada bajo src/internal/githooks/; eso incluye tests y helpers de test. Un gate al cierre de cada stage aborta la corrida si el diff toca codigo ejecutable. Si el issue no se puede resolver sin tocar codigo, no lo intentes: dilo en tu resumen de stage, porque necesita tipo:feature o tipo:refactor y entra por /mefisto-implement.
 
 CONTEXTO DE EJECUCION:
 - Modo no-interactivo (print mode). No hay un humano al otro lado.

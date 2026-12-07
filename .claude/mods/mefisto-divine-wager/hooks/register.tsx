@@ -18,6 +18,7 @@ import {
   batchIssuesOf,
   batchPr,
   batchSummary,
+  batchWatchTarget,
   clip,
   elapsed,
   cropGrid,
@@ -58,9 +59,10 @@ import {
   parseNextOrder,
   parseOpenPrs,
   readyRows,
-  sequentialOf,
+  launchPlanOf,
+  pipelinesOf,
+  runHeader,
   titlesOf,
-  toolingOf,
   waitingFace,
   parseEvent,
   pickEventsFile,
@@ -254,7 +256,7 @@ async function startTail($: EngineInterface, name: string) {
   void followTail($, stream, path)
 }
 
-// En un batch cada eslabon se sigue igual que un /mefisto-tooling suelto, pero el log acumula todos los issues.
+// En un batch cada eslabon se sigue igual que un /mefisto-tooling o /mefisto-implement suelto, pero el log acumula todos los issues.
 async function watch($: EngineInterface, issue: string, sinceMs: number, keepLines = false, pipeline: InternalPipeline = 'mefisto-tooling') {
   await stopTail()
   watchSinceMs = sinceMs
@@ -323,7 +325,8 @@ async function pollBatch($: EngineInterface) {
   const settled = next
   await update($, batchAtom, () => settled)
   const run = await read($, runAtom)
-  if (settled.current && settled.current !== run?.issue) await watch($, settled.current, settled.startedMs, true)
+  const target = batchWatchTarget(settled, run)
+  if (target) await watch($, target.issue, settled.startedMs, true, target.pipeline)
   const c = batchCounts(settled.issues)
   if (settled.state === 'running') {
     $.ui.status(`mefisto · sequential ${c.done + c.failed}/${c.total}${settled.current ? ` · #${settled.current}` : ''}`)
@@ -629,7 +632,7 @@ async function refreshReady($: EngineInterface) {
     const [order, listos, prs] = await Promise.all([
       runInRepo($, ['node', NEXT_ORDER, '--json'], { timeoutMs: SCRIPT_TIMEOUT_MS })
         .catch(err => ({ exitCode: 2, stdout: '', stderr: String(err) })),
-      runInRepo($, ['gh', 'issue', 'list', '--state', 'open', '--label', 'estado:listo', '--limit', '200', '--json', 'number,title'])
+      runInRepo($, ['gh', 'issue', 'list', '--state', 'open', '--label', 'estado:listo', '--limit', '200', '--json', 'number,title,labels'])
         .catch(() => ({ exitCode: 1, stdout: '' })),
       runInRepo($, ['gh', 'pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,isDraft,headRefName'])
         .catch(() => ({ exitCode: 1, stdout: '' })),
@@ -641,6 +644,7 @@ async function refreshReady($: EngineInterface) {
     const fragments = await $.fs.list(await inRepo($, CHANGELOG_DIR)).catch(() => null)
     await update($, changelogAtom, () => (fragments ? changelogOf(fragments.filter(n => n.kind === 'file').map(n => n.name)) : null))
     const ready: ReadyList = parseNextOrder(order.exitCode, order.stdout, order.stderr, titlesOf(listos.stdout))
+    readyPipelines = pipelinesOf(listos.stdout)
     await update($, readyAtom, () => ready)
   } finally {
     isRefreshingReady = false
@@ -652,16 +656,21 @@ async function fill($: EngineInterface, text: string) {
   await $.prompt.fill({ text, mode: 'replace' })
 }
 
-// Las confirmaciones van en el dialogo nativo, abajo junto al prompt; la banda queda para informar. Esc cancela.
-const WITH_MERGE = 'Con merge (sequential)'
-const ONLY_PR = 'Solo PR (tooling)'
+// Pipeline de cada listo segun su label (MEF-ADR-0059), del ultimo refresco de la lista.
+let readyPipelines: Record<number, InternalPipeline> = {}
 
+// Las confirmaciones van en el dialogo nativo, abajo junto al prompt; la banda queda para informar. Esc cancela.
 async function choose($: EngineInterface, issue: number) {
+  const plan = launchPlanOf(issue, readyPipelines[issue] ?? null)
+  if (plan.kind === 'none') {
+    $.ui.toast(plan.message)
+    return
+  }
   const answer = await $.ui
-    .ask(`¿Cómo desarrollar #${issue}?`, { header: 'Lanzar', options: [WITH_MERGE, ONLY_PR] })
+    .ask(`¿Cómo desarrollar #${issue}?`, { header: 'Lanzar', options: plan.options.map(o => o.label) })
     .catch(() => null)
-  if (answer === WITH_MERGE) await fill($, sequentialOf(issue))
-  else if (answer === ONLY_PR) await fill($, toolingOf(issue))
+  const text = plan.options.find(o => o.label === answer)?.text
+  if (text) await fill($, text)
 }
 
 // Mergear desde la espera: todos o los PRs elegidos; en la opcion de texto se escriben otros numeros. Elegir en el
@@ -1452,7 +1461,7 @@ export const register: Register = on => {
     if (!run) {
       return (
         <Box flexDirection="column">
-          <Text dimColor>Sin corrida. Lanza /mefisto-tooling &lt;issue&gt; o /mefisto-divine-wager &lt;issue&gt;.</Text>
+          <Text dimColor>Sin corrida. Lanza /mefisto-tooling &lt;issue&gt;, /mefisto-implement &lt;issue&gt; o /mefisto-divine-wager &lt;issue&gt;.</Text>
         </Box>
       )
     }
@@ -1466,7 +1475,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" width={width}>
         <Box justifyContent="space-between">
-          <Text bold color="claude">mefisto-tooling #{run.issue}</Text>
+          <Text bold color="claude">{runHeader(run)}</Text>
           <Text dimColor>{elapsed(end - run.startedMs)}</Text>
         </Box>
         {run.title !== '' && <Text wrap="truncate-end">{run.title}</Text>}

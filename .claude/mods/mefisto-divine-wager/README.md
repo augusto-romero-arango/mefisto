@@ -1,7 +1,7 @@
 # mefisto-divine-wager
 
 Consola de operacion de Mefisto (MEF-ADR-0055): un mod de Claude Code para toda sesion interactiva que no sea la
-del planner. Lista los listos y los lanza, sigue `/mefisto-tooling` y `/mefisto-sequential`, y ofrece PRs, bitacora
+del planner. Lista los listos y los lanza, sigue `/mefisto-tooling`, `/mefisto-implement` y `/mefisto-sequential`, y ofrece PRs, bitacora
 y release. Solo lee `.mefisto/pipeline/`, `gh` y el repo; sus acciones delegan en los skills internos existentes.
 Su par en la sesion del planner es `mefisto-planner-board`.
 
@@ -28,7 +28,8 @@ sesiones `-p` no los cargan. Para probar una copia suelta: `claude --plugin-dir 
 - En reposo, en toda sesion interactiva que no sea la del planner, la banda lista los `estado:listo` en el
   orden de `mefisto-next-order.mts` (se refresca cada minuto y al cerrar una corrida). Con el prompt vacio,
   `1` escribe la linea de `/mefisto-sequential` con todos y `5`-`9` toma un solo issue: el dialogo nativo,
-  junto al prompt, pregunta si va con merge (`/mefisto-sequential`) o solo PR (`/mefisto-tooling`). El comando
+  junto al prompt, pregunta si va con merge (`/mefisto-sequential`) o solo PR (`/mefisto-implement` con
+  `tipo:feature`/`tipo:refactor`, `/mefisto-tooling` con `tipo:tooling`; sin tipo, un toast y nada). El comando
   queda en el prompt sin Enter para ajustarlo antes de lanzar; `0` pagina. Los bloqueados se ven al final, sin tecla.
   `2` (`PRs N`, los abiertos sin borradores) abre el dialogo nativo para mergear: todos (`--all`) o varios de los
   mas recientes, y otros numeros en la opcion de texto; al aceptar ejecuta `/mefisto-merge` de una vez.
@@ -44,7 +45,8 @@ sesiones `-p` no los cargan. Para probar una copia suelta: `claude --plugin-dir 
   un sequential en curso no se conserva: se reengancha con `/mefisto-divine-wager <issue>` o `batch <issues>`.
 - `/mefisto-sequential` (`--batch`) corre desacoplado y la banda lo sigue desde
   `pipeline-status-mefisto-batch.json`: avance `N/M`, la cola (`✓` mergeado, `●` en curso, `✗` fallido, `⏸`
-  aplazado) y el issue en curso con su mascota, pasos y ultimas lineas. `1` detiene tras el issue en curso
+  aplazado) y el issue en curso con su mascota, pasos y ultimas lineas, segun el pipeline (tooling o TDD) que
+  el batch anota para cada issue. `1` detiene tras el issue en curso
   (confirma en el dialogo nativo junto al prompt; escribe la misma senal que `/mefisto-batch-stop`), `2` abre el PR del issue en curso o del
   ultimo mergeado, `3` el log (acumula todos los issues). Al terminar: resumen (mergeados, fallidos, aplazados,
   espera por rate limit), los PRs de cada issue y `4` cierra. Un toast avisa cada merge. Bajo la cola, la tabla

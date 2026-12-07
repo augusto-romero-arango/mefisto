@@ -12,6 +12,8 @@ export interface BatchEntry {
   /** Texto libre: `pendiente`, `en curso`, `completado (...)`, `ERROR: ...`, `saltado: ...`, `aplazado (...)`. */
   status: string
   pr: string
+  /** Pipeline interno que corrio el issue (MEF-ADR-0059), o vacio antes del despacho. */
+  pipeline?: string
 }
 
 export interface BatchTracker {
@@ -39,6 +41,13 @@ export function setPr(tracker: BatchTracker, issue: string, pr: string): void {
   const entry = tracker.entries.find((candidate) => candidate.issue === issue)
   if (entry === undefined) tracker.entries.push({ issue, status: 'pendiente', pr })
   else entry.pr = pr
+  tracker.onChange()
+}
+
+export function setPipeline(tracker: BatchTracker, issue: string, pipeline: string): void {
+  const entry = tracker.entries.find((candidate) => candidate.issue === issue)
+  if (entry === undefined) tracker.entries.push({ issue, status: 'pendiente', pr: '', pipeline })
+  else entry.pipeline = pipeline
   tracker.onChange()
 }
 
@@ -74,6 +83,7 @@ export function renderBatchStatus(input: BatchStatusInput): string {
     issue: entry.issue,
     status: entry.status,
     pr: entry.pr === '' ? null : entry.pr,
+    pipeline: entry.pipeline === undefined || entry.pipeline === '' ? null : entry.pipeline,
   }))
   const value: Json = {
     pipeline: 'mefisto-batch',
@@ -88,7 +98,7 @@ export function renderBatchStatus(input: BatchStatusInput): string {
   return `${dump(value, 2)}\n`
 }
 
-const SESSION = /^=== SESSION MEFISTO-TOOLING [^ ]+ issue:([0-9]+)/
+const SESSION = /^=== SESSION MEFISTO-(?:TOOLING|TDD) [^ ]+ issue:([0-9]+)/
 const HOLD = /^\[([0-9]{2}:[0-9]{2}:[0-9]{2})\]\[hold\] [^:]+: esperando, proxima sonda ([0-9]{2}:[0-9]{2}:[0-9]{2})/
 
 /** Epoch en segundos de `HH:MM:SS` en el dia local de `today`, o `null` si no es una hora. */
@@ -101,7 +111,7 @@ function epochToday(clock: string, today: Date): number | null {
 /**
  * Segundos en espera anunciados en `eventsLog` despues de la linea `fromLine`: lo que va de cada
  * anuncio `[hold]` a su proxima sonda, un dia mas si cruzo la medianoche. Con `issue`, solo los
- * anuncios bajo una cabecera `=== SESSION MEFISTO-TOOLING <ts> issue:<issue>`, la unica marca de
+ * anuncios bajo una cabecera `=== SESSION MEFISTO-TOOLING|MEFISTO-TDD <ts> issue:<issue>`, la unica marca de
  * events.log que nombra el issue; asi otra corrida del mismo checkout no le regala sus esperas.
  */
 export function holdSecondsInRange(eventsLog: string, fromLine: number, issue = '', today: Date = new Date()): number {

@@ -9,7 +9,7 @@ Lanza el pipeline INTERNO secuencial para varios issues del repo de Mefisto. Com
 
 **Alcance**: este skill solo opera dentro del repo del propio plugin Mefisto. Modifica archivos del harness (skills, agentes, scripts, hooks, ADRs, metadata del plugin). NO toca codigo de aplicacion ni archivos del consumidor.
 
-En Mefisto solo existe el pipeline de tooling, asi que **no se expone** `--pipeline tdd|tooling`.
+El batch elige el pipeline de cada issue por su label (MEF-ADR-0059): `tipo:tooling` corre `mefisto-tooling` (solo cambios no ejecutables) y `tipo:feature`/`tipo:refactor` corre `mefisto-tdd`. Por eso **no se expone** `--pipeline tdd|tooling`; un issue sin ninguno de esos labels falla en el batch sin lanzar nada.
 
 El timeout de watchdog por stage es configurable con la variable de entorno `MEFISTO_AGENT_TIMEOUT_SECONDS` (default 1800; entero > 0, issue #946), heredada por cada eslabon del batch.
 
@@ -51,11 +51,14 @@ Reglas de exclusion/abortar:
   issue #466). `estado:listo` es criterio **Obligatorio** del Definition of Ready para todo
   `tipo:` en MEF-ADR-0011, y el primer criterio de la validacion programatica que el
   `/implement` publicado ya aplica: un draft no lo cumple por definicion -- sus criterios de
-  aceptacion son todavia preguntas abiertas. A diferencia de `tipo:tooling` (una senal blanda
-  que un humano puede decidir ignorar a sabiendas), aqui el batch arranca **headless**,
+  aceptacion son todavia preguntas abiertas. El batch arranca **headless**,
   sin nadie supervisando la ejecucion, asi que una confirmacion `s/n` en el momento de invocar
   el skill no cubre el riesgo: el default es excluir siempre.
-- Si el issue **no tiene** el label `tipo:tooling`: advierte y pregunta `s/n`. Si la respuesta es `n` (o no hay confirmacion), excluyelo de la lista.
+- Si el issue **no tiene** ninguno de los labels `tipo:tooling`, `tipo:feature` o `tipo:refactor`:
+  informalo y **excluyelo automaticamente**: el batch no sabria que pipeline lanzar y lo daria
+  por fallido (MEF-ADR-0059). Sugiere refinarlo con `/mefisto-plan` para asignarle el tipo.
+- Para un issue `tipo:feature` o `tipo:refactor`, valida ademas la DoR TDD de MEF-ADR-0059
+  igual que `/mefisto-implement`; si no la cumple, informalo y excluyelo.
 
 ### 1.5. Validar dependencias del batch (con resolucion intra-batch)
 
@@ -185,9 +188,9 @@ El motor (`mefisto-batch-pipeline.mts`) procesa los issues en orden
 funcione (ej. #44 depende de #43), cada eslabon debe construirse sobre el merge del
 anterior. El batch lo garantiza asi:
 
-- **La base real de cada eslabon es `origin/main`.** El worktree del tooling-pipeline se
-  crea **siempre** desde `origin/main` actualizado, sea cual sea la rama activa del repo
-   principal (issue #66, `mefisto-tooling-pipeline.mts`). Ese invariante no depende de
+- **La base real de cada eslabon es `origin/main`.** El worktree del pipeline interno
+  (`mefisto-tooling-pipeline.mts` o `mefisto-tdd-pipeline.mts`) se crea **siempre** desde
+  `origin/main` actualizado, sea cual sea la rama activa del repo principal (issue #66). Ese invariante no depende de
    en que rama estes.
 - **Los ejecutables tambien quedan fijados.** Antes de cada eslabon, el batch crea un
   worktree detached temporal en el SHA de `origin/main` que acaba de verificar y ejecuta
@@ -251,5 +254,5 @@ independientes siguen. El resumen colorea `saltado` en amarillo y cierra con
 
 - **No esperes a que termine.** El script corre en background (desacoplado o en un pane herdr). Devuelve el control inmediatamente.
 - **No implementes nada tu mismo.** Solo valida y delega al lanzador.
-- En Mefisto siempre se usa el pipeline de tooling. No expongas `--pipeline tdd|tooling` ni aceptes ese flag.
+- El pipeline de cada issue lo decide su label en el batch (MEF-ADR-0059). No expongas `--pipeline tdd|tooling` ni aceptes ese flag.
 - **Si el cwd no es Mefisto, aborta**. Los skills publicados (`/sequential`) son para el consumidor.

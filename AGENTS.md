@@ -154,7 +154,7 @@ Workflow típico:
 1. Captura una idea: `/mefisto-plan` (modo draft) o `gh issue create --label "estado:borrador,tipo:tooling" --title "..."`.
 2. Refina: `/mefisto-plan` (modo refinar) hasta `estado:listo`.
 3. Si vas a lanzar varios issues juntos, calcula el orden: `/mefisto-next-order`.
-4. Implementa: `/mefisto-tooling <issue>`. El pipeline crea worktree, ejecuta writer+reviewer, valida scope y abre PR. Fuera del mod y de herdr, el lanzador entrega la linea que abre el visor (`mefisto-stream-watch.mts`) en otra terminal.
+4. Implementa: `/mefisto-implement <issue>` si el issue toca código (`tipo:feature` o `tipo:refactor`: test-writer en rojo, implementer en verde, reviewer, con gates de typecheck y tests, MEF-ADR-0059) o `/mefisto-tooling <issue>` si no (`tipo:tooling`: writer+reviewer; un gate aborta si el diff toca código). Ambos crean worktree, validan scope y abren PR; `/mefisto-sequential` elige el pipeline por el label. Fuera del mod y de herdr, el lanzador entrega la linea que abre el visor (`mefisto-stream-watch.mts`) en otra terminal.
 5. Revisa: comentarios del PR → `/mefisto-fix-review <pr>`.
 6. Mergea: `/mefisto-merge <pr>` (squash + delete-branch, sin `pr-sync.mts`).
 7. Pon al dia la bitacora: `/mefisto-bitacora` (invoca al agente `mefisto-historiador`, verifica el PR resultante y sugiere `/mefisto-merge <N>` o `gh pr close <N>`; no lo mergea).
