@@ -114,6 +114,12 @@ describe('createCollector: clase de fallo', () => {
       { file: '.claude/scripts/tests/x.test.mts', name: '.claude/scripts/tests/x.test.mts', outcome: 'fail', failure: 'load' },
     ])
     assert.equal(collect([fail({ name: FILE, cause: 'test failed' })])[0]?.failure, 'load', 'tambien con la ruta absoluta')
+    assert.deepEqual(
+      collect([fail({ name: '.claude\\scripts\\tests\\x.test.mts', cause: 'test failed' })]).map((each) => [each.name, each.failure]),
+      process.platform === 'win32' ? [['.claude/scripts/tests/x.test.mts', 'load']] : [['.claude\\scripts\\tests\\x.test.mts', 'error']],
+      'en Windows node lo nombra con barras invertidas: el caso se nombra con la ruta del repo',
+    )
+    assert.equal(collect([fail({ name: FILE, cause: 'test failed' })])[0]?.name, '.claude/scripts/tests/x.test.mts', 'el nombre del fallo de carga es la ruta relativa')
   })
 
   test('un test que se llama como su archivo y lanza es un fallo de test', () => {
