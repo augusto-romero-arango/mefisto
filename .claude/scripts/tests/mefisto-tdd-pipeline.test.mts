@@ -3,16 +3,17 @@
 // sustituido (el sandbox no tiene toolchain). Camino feliz y el aborto de cada gate.
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 
+import { capture } from '../../../scripts/lib/cli.mts'
 import { loggedThrough, stripAnsi } from '../../../scripts/lib/pipeline/pipeline-log.mts'
 import { isolateGitConfig } from '../../../scripts/tests/field-note-sandbox.mts'
 import type { GuionStep } from '../../../scripts/tests/fixtures/tooling-pipeline/runtime-guion.mts'
 import { fakeClock, runnerDouble } from '../../../scripts/tests/tooling-pipeline-sandbox.mts'
-import type { TypecheckResult } from '../../../src/internal/scripts/lib/mefisto-typecheck.mts'
+import type { TypecheckRequest, TypecheckResult } from '../../../src/internal/scripts/lib/mefisto-typecheck.mts'
 import { mefistoTddPipeline } from '../../../src/internal/scripts/mefisto-tdd-pipeline.mts'
 import { fakeGh, flag, history, newMefisto, pipelineEnv, runWith } from './mefisto-tooling-pipeline-sandbox.mts'
 import type { FakeGh, Mefisto } from './mefisto-tooling-pipeline-sandbox.mts'
@@ -82,7 +83,7 @@ interface TddRun {
 async function runTdd(
   repo: Mefisto,
   steps: GuionStep[],
-  options: { gh?: FakeGh; typecheck?: TypecheckResult; argv?: string[] } = {},
+  options: { gh?: FakeGh; typecheck?: TypecheckResult; argv?: string[]; env?: NodeJS.ProcessEnv; typechecked?: TypecheckRequest[] } = {},
 ): Promise<TddRun> {
   const fake = options.gh ?? fakeGh()
   const double = runnerDouble(steps)
@@ -93,7 +94,7 @@ async function runTdd(
   const code = await mefistoTddPipeline({
     argv: options.argv ?? ['42'],
     cwd: repo.root,
-    env: pipelineEnv(repo),
+    env: { ...pipelineEnv(repo), ...options.env },
     scriptPath: 'src/internal/scripts/mefisto-tdd-pipeline.mts',
     out: (text) => {
       out += text
@@ -107,7 +108,12 @@ async function runTdd(
     now: clock.now,
     sleep: clock.sleep,
     launchRunner: double.launch,
-    gates: { typecheck: () => options.typecheck ?? { status: 'pass', output: '' } },
+    gates: {
+      typecheck: (request) => {
+        options.typechecked?.push(request)
+        return options.typecheck ?? { status: 'pass', output: '' }
+      },
+    },
   })
   const agents = double.calls.map((args) => args[args.indexOf('--agent') + 1] ?? '')
   return { code, out: stripAnsi(out), err: stripAnsi(err), gh: fake, agents, prompts: double.prompts }
@@ -295,3 +301,26 @@ describe('reanudacion', () => {
     assert.match(resumed.prompts[0] ?? '', /suma dos enteros -- no implementado/)
   })
 })
+
+describe('lanzado por el batch desde un snapshot (MEF-ADR-0059)', () => {
+  test('typecheck, worktree y suite completa usan la raiz del lanzador, no el snapshot', async () => {
+    const repo = newTddRepo()
+    const launch = join(work, `lanzador-${++counter}`)
+    capture('git', ['clone', '-q', '-b', 'main', repo.bare, launch])
+    for (const [key, value] of [['user.email', 't@t'], ['user.name', 't'], ['core.hooksPath', 'src/internal/githooks']]) {
+      capture('git', ['config', key ?? '', value ?? ''], { cwd: launch })
+    }
+    const typechecked: TypecheckRequest[] = []
+    const run = await runTdd(repo, [TEST_WRITER, IMPLEMENTER, REVIEWER], { env: { MEFISTO_LAUNCH_ROOT: launch }, typechecked })
+    assert.equal(run.code, 0, run.err)
+    assert.equal(typechecked.length, 4)
+    for (const request of typechecked) {
+      assert.equal(request.repoRoot, launch)
+      assert.ok(request.worktree.startsWith(join(launch, '.mefisto', 'worktrees') + sep), request.worktree)
+    }
+    assert.match(prBody(run.gh), /^- Suite completa: /m)
+    assert.deepEqual(readdirSync(join(launch, '.mefisto', 'worktrees')), [], 'el worktree del issue y el de origin/main se limpiaron en el lanzador')
+    assert.equal(existsSync(join(launch, '.mefisto', 'test-suite.lock')), false)
+  })
+})
+
