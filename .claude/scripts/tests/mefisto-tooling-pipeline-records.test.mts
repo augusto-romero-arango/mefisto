@@ -12,6 +12,9 @@ import {
   completedHistoryLine,
   failedHistoryLine,
   parseToolingIssue,
+  pipelineCompletedHistoryLine,
+  pipelineFailedHistoryLine,
+  renderPipelineStatus,
   renderToolingStatus,
 } from '../../../src/internal/scripts/lib/mefisto-tooling-records.mts'
 import type { HistoryInput } from '../../../src/internal/scripts/lib/mefisto-tooling-records.mts'
@@ -236,5 +239,87 @@ describe('rutas de los gates', () => {
     for (const path of new Set([...AUTO_COMMIT_PATHS, ...WRITER_CHANGE_PATHS])) {
       assert.ok(isPathInMefistoScope(path.endsWith('/') ? `${path}x` : path), path)
     }
+  })
+})
+
+describe('status e historial de cualquier pipeline interno (MEF-ADR-0059)', () => {
+  const agents = [
+    ['test-writer', { duration: '120', result: 'passed', metrics: METRICS }],
+    ['implementer', { duration: '', result: 'running', metrics: '' }],
+    ['reviewer', { duration: '', result: 'pending', metrics: '' }],
+  ] as const
+
+  test('el status lleva el nombre del pipeline y un agente por stage, alineados', () => {
+    const status = renderPipelineStatus({
+      pipeline: 'mefisto-tdd',
+      issue: '7',
+      title: 't',
+      variant: '',
+      runtime: 'guion',
+      started: '20261206-101010',
+      stage: '2-implementer',
+      state: 'running',
+      updated: '2026-12-06T10:11:00',
+      worktree: '/tmp/wt',
+      log: '/tmp/log.log',
+      agents,
+      pr: '',
+      error: '',
+    })
+    assert.match(status, /^ {2}"pipeline": "mefisto-tdd",$/m)
+    assert.ok(
+      status.includes(`  "agents": {
+    "test-writer": {"duration": 120, "result": "passed"},
+    "implementer": {"duration": null, "result": "running"},
+    "reviewer":    {"duration": null, "result": "pending"}
+  },`),
+      status,
+    )
+    assert.equal((JSON.parse(status) as { stage: string }).stage, '2-implementer')
+  })
+
+  test('el status de tooling es el generico con writer y reviewer', () => {
+    const input = {
+      issue: '42',
+      title: 'x',
+      variant: '',
+      runtime: 'guion',
+      started: 's',
+      stage: '1-writer',
+      state: 'running',
+      updated: 'u',
+      worktree: '/w',
+      log: '/l',
+      writer: { duration: '', result: 'running', metrics: '' },
+      reviewer: { duration: '30', result: 'pending', metrics: '' },
+      pr: '',
+      error: '',
+    }
+    const { writer, reviewer, ...rest } = input
+    assert.equal(
+      renderToolingStatus(input),
+      renderPipelineStatus({ ...rest, pipeline: 'mefisto-tooling', agents: [['writer', writer], ['reviewer', reviewer]] }),
+    )
+  })
+
+  test('el historial lleva el pipeline y los agentes en orden de stage', () => {
+    const { writer: _writer, reviewer: _reviewer, ...head } = HISTORY
+    const completed = JSON.parse(pipelineCompletedHistoryLine({ ...head, pipeline: 'mefisto-tdd', agents, pr: '' })) as Record<string, unknown>
+    assert.equal(completed.pipeline, 'mefisto-tdd')
+    assert.deepEqual(Object.keys(completed.agents as object), ['test-writer', 'implementer', 'reviewer'])
+    const failed = JSON.parse(
+      pipelineFailedHistoryLine({ ...head, pipeline: 'mefisto-tdd', agents, stage: '2-implementer', error: 'e ' }),
+    ) as Record<string, unknown>
+    assert.equal(failed.state, 'failed')
+    assert.equal(failed.stage, '2-implementer')
+  })
+
+  test('el historial de tooling es el generico con writer y reviewer', () => {
+    const { writer, reviewer, ...head } = HISTORY
+    const agentsOf = [['writer', writer], ['reviewer', reviewer]] as const
+    assert.equal(
+      completedHistoryLine({ ...HISTORY, pr: 'u' }),
+      pipelineCompletedHistoryLine({ ...head, pipeline: 'mefisto-tooling', agents: agentsOf, pr: 'u' }),
+    )
   })
 })

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 
-import { buildAgentsHistoryJson } from '../../../src/internal/scripts/lib/mefisto-run-history.mts'
+import { buildAgentsHistoryJson, buildStagesHistoryJson } from '../../../src/internal/scripts/lib/mefisto-run-history.mts'
 import type { AgentRun } from '../../../src/internal/scripts/lib/mefisto-run-history.mts'
 import { computeStageMetrics } from '../../../src/internal/scripts/lib/mefisto-stage-metrics.mts'
 import { INTERNAL_EVENTS } from './mefisto-agents-fixtures.mts'
@@ -123,5 +123,21 @@ describe('buildAgentsHistoryJson', () => {
         `{"writer":{"duration":5,"metrics":{"runtime":"x"},"runtime":"x"},"reviewer":{"duration":${duration},"metrics":null,"runtime":null}}`,
       )
     }
+  })
+})
+
+describe('buildStagesHistoryJson', () => {
+  test('un objeto por stage, en el orden dado', () => {
+    assert.equal(
+      buildStagesHistoryJson([
+        ['test-writer', run('10', '{"runtime":"fake"}')],
+        ['implementer', run('', '')],
+      ]),
+      '{"test-writer":{"duration":10,"metrics":{"runtime":"fake"},"runtime":"fake"},"implementer":{"duration":null,"metrics":null,"runtime":null}}',
+    )
+  })
+
+  test('degrada al formato plano igual que el de dos stages', () => {
+    assert.equal(buildStagesHistoryJson([['a', run('5', '{roto')], ['b', run('', '')]]), '{"a":{"duration":5},"b":{"duration":null}}')
   })
 })

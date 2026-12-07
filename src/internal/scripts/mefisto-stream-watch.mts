@@ -128,7 +128,7 @@ export function logDirs(dirs: StateDirs): string[] {
   return [join(dirs.canonical, 'logs'), join(dirs.legacy, 'logs')].filter((dir) => existsSync(dir))
 }
 
-const STAGE_FILE = /^mefisto-tooling-stage-([^-]+)-([^-]+)-([0-9]{8}-[0-9]{6})-issue-([0-9]+)\.events\.jsonl$/
+const STAGE_FILE = /^mefisto-(?:tooling|tdd)-stage-((?:[0-9]+|merge)(?:-fix)?)-([a-z]+(?:-[a-z]+)*)-([0-9]{8}-[0-9]{6})-issue-([0-9]+)\.events\.jsonl$/
 
 /** Encabezado de un archivo: issue, stage y agente salen de su nombre; si no los trae, el nombre tal cual. */
 export function streamHeader(file: string, colors: Palette): string {

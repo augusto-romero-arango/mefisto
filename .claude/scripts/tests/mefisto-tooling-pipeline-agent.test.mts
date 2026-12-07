@@ -491,6 +491,35 @@ describe('frontera con el runner neutral', () => {
   })
 })
 
+describe('otros pipelines internos: roles, prefijo y timeout por stage (MEF-ADR-0059)', () => {
+  test('el pipeline nombra sus archivos y su cabecera; cada rol resuelve su agente y su timeout', async () => {
+    const h = harness([])
+    h.ctx.pipeline = 'mefisto-tdd'
+    h.ctx.roleOf = (agent) => agent
+    h.ctx.agentIdOf = (role) => `mefisto-${role}`
+    h.ctx.timeout = (role) => (role === 'implementer' ? '3600' : '900')
+    await runToolingAgent(h.ctx, '2', 'implementer', 'prompt')
+    assert.equal(argOf(h.calls[0] ?? [], '--agent'), 'mefisto-implementer')
+    assert.equal(argOf(h.calls[0] ?? [], '--timeout'), '3600')
+    assert.equal(
+      argOf(h.calls[0] ?? [], '--event-log'),
+      join(h.ctx.logDir, 'mefisto-tdd-stage-2-implementer-testts-issue-999.events.jsonl'),
+    )
+    assert.ok(existsSync(join(h.ctx.pipelineDir, 'metrics', 'mefisto-tdd-testts-issue-999-stage-2-implementer.json')))
+    assert.match(h.events(), /^\[\d\d:\d\d:\d\d\] === MEFISTO-TDD STAGE 2: implementer ===$/m)
+  })
+
+  test('el merge corre con el rol que diga roleOf', async () => {
+    const h = harness([])
+    h.ctx.roleOf = (agent) => (agent === 'merge-implementer' ? 'implementer' : agent)
+    h.ctx.agentIdOf = (role) => `mefisto-${role}`
+    h.ctx.timeout = (role) => (role === 'implementer' ? '3600' : '900')
+    await runToolingAgent(h.ctx, 'merge', 'merge-implementer', 'prompt')
+    assert.equal(argOf(h.calls[0] ?? [], '--agent'), 'mefisto-implementer')
+    assert.equal(argOf(h.calls[0] ?? [], '--timeout'), '3600')
+  })
+})
+
 describe('proveedor alterno con caida al default', () => {
   const ALTERNATE = { requested: 'omlx/modelo-local', effective: 'modelo-local', providerConfig: '/cfg/omlx.json', fallback: 'modelo-default' }
   const MODEL_FALLBACK = `${JSON.stringify({ v: 1, type: 'model.fallback', requested_model: 'modelo-local', fallback_model: 'modelo-default', reason: 'sonda' })}\n`
