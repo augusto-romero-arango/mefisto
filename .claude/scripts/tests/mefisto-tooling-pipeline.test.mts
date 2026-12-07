@@ -671,6 +671,44 @@ describe('gates de scope y de cambios', () => {
   })
 })
 
+describe('gate docs-only (MEF-ADR-0059)', () => {
+  test('un writer que toca codigo aborta Stage 1 nombrando las rutas y /mefisto-implement, sin neutralidad ni reviewer', async () => {
+    const repo = mefisto()
+    const run = await runDouble(repo, ['42'], [
+      { files: { ...WRITER.files, 'scripts/ci.mts': 'export {}\n', 'src/internal/githooks/pre-commit': '#!/bin/sh\n' }, commit: 'codigo' },
+      REVIEWER,
+    ])
+    assert.equal(run.code, 1)
+    assert.match(
+      errText(run),
+      /x ERROR: Stage 1 fallido: el writer toco codigo ejecutable y \/mefisto-tooling solo acepta cambios no ejecutables:\n {2}- scripts\/ci\.mts\n {2}- src\/internal\/githooks\/pre-commit\nEl cambio requiere \/mefisto-implement: etiqueta el issue con tipo:feature o tipo:refactor\.\n/,
+    )
+    assert.equal(out(run).includes('Gate de neutralidad'), false)
+    assert.deepEqual(logs(repo, /stage-2-reviewer/), [])
+  })
+
+  test('el reviewer que deja un test sin seguimiento aborta Stage 2', async () => {
+    const repo = mefisto()
+    const run = await runDouble(repo, ['42'], [WRITER, { files: { ...REVIEWER.files, '.claude/scripts/tests/ci.test.mts': 'export {}\n' } }])
+    assert.equal(run.code, 1)
+    assert.match(errText(run), /x ERROR: Stage 2 fallido: el reviewer toco codigo ejecutable[^\n]*\n {2}- \.claude\/scripts\/tests\/ci\.test\.mts\n/)
+  })
+
+  test('cableado: el gate docs-only va entre el de scope y el de neutralidad', () => {
+    const source = readFileSync(join(REPO_ROOT, 'src', 'internal', 'scripts', 'mefisto-tooling-pipeline.mts'), 'utf8')
+    for (const [stage, role] of [
+      ['1', 'writer'],
+      ['2', 'reviewer'],
+    ]) {
+      const block = source.slice(source.indexOf(`log.header('Stage ${stage}:`))
+      const scope = block.indexOf('ctx.scopeViolated()')
+      const docsOnly = block.indexOf(`docsOnlyGate(ctx, '${stage}', '${role}')`)
+      const gate = block.indexOf(`ctx.runNeutralityGate('${stage}', '${role}')`)
+      assert.ok(scope !== -1 && scope < docsOnly && docsOnly < gate, `stage ${stage}: ${scope} ${docsOnly} ${gate}`)
+    }
+  })
+})
+
 describe('gate de fragmentos de changelog.d/', () => {
   test('un cambio notable sin fragmento aborta con la retoma desde Stage 2', async () => {
     const repo = mefisto()
