@@ -63,7 +63,7 @@ function classify(event: ResultEvent, root: string, file: string): Omit<TestCase
   const cause = typeof error.cause === 'object' && error.cause !== null ? error.cause : undefined
   // Un archivo que no carga llega como un test de primer nivel con la ruta tal como se le paso a
   // node y una causa de texto ('test failed'), no un error.
-  if (data.nesting === 0 && cause === undefined && resolve(root, data.name) === file) return { outcome: 'fail', failure: 'load' }
+  if (data.nesting === 0 && cause === undefined && relative(resolve(root, data.name), resolve(root, file)) === '') return { outcome: 'fail', failure: 'load' }
   const failure: FailureKind = error.failureType === 'testTimeoutFailure' ? 'timeout' : cause?.code === 'ERR_ASSERTION' ? 'assertion' : 'error'
   const message = firstLine(cause?.message)
   return { outcome: 'fail', failure, ...(message === undefined ? {} : { message }) }

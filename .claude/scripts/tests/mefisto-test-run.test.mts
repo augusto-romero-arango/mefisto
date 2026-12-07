@@ -72,6 +72,18 @@ describe('runTests: node --test real con un caso por test', () => {
     assert.ok(existsSync(join(resultsDir, '2-verde.test.mts.jsonl')))
   })
 
+  test('el reporter propio viaja como URL file://, valida tambien con rutas de Windows', () => {
+    let args: string[] = []
+    const run = (_command: string, given: string[]): CommandResult => {
+      args = given
+      return { status: 0, stdout: '', stderr: '' }
+    }
+    runTests({ root, files: ['scripts/tests/verde.test.mts'], resultsFile: join(root, 'out', 'url.jsonl'), run })
+    const reporters = args.filter((arg) => arg.startsWith('--test-reporter='))
+    assert.equal(reporters[0], '--test-reporter=spec')
+    assert.match(reporters[1] ?? '', /^--test-reporter=file:\/\/.*\/mefisto-test-results-reporter\.mts$/)
+  })
+
   test('sin archivos no corre nada', () => {
     let called = false
     const run = runTests({
