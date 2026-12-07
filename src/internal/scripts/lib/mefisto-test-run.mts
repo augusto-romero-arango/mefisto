@@ -4,6 +4,7 @@
 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import type { CommandOptions, CommandResult } from '../../../../scripts/lib/cli.mts'
 import { SUITE_GLOBS } from './mefisto-test-paths.mts'
@@ -36,7 +37,8 @@ export interface TestRunRequest {
 /** Limites de rendimiento de los tests de assets y neutralidad que fija CI (`typescript.yml`). */
 export const CI_PERF_ENV: Readonly<Record<string, string>> = { MEFISTO_ASSETS_PERF_LIMIT: '90', MEFISTO_NEUTRALITY_PERF_LIMIT: '180' }
 
-const REPORTER = join(import.meta.dirname, 'mefisto-test-results-reporter.mts')
+// Como URL: una ruta absoluta de Windows (`D:\...`) no es un especificador de modulo valido.
+const REPORTER = pathToFileURL(join(import.meta.dirname, 'mefisto-test-results-reporter.mts')).href
 
 // Con NODE_TEST_CONTEXT heredado de un `node --test` padre, el hijo reporta al padre e ignora los reporters.
 function withoutTestContext(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
