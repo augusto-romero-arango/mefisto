@@ -11,6 +11,8 @@ export type PipelineRun = {
   pr: string | null
   lastError: string | null
   eventsFile: string | null
+  /** Sin el, mefisto-tooling. */
+  pipeline?: 'mefisto-tooling' | 'mefisto-tdd'
 }
 
 export type ReadyItem = { number: number; title: string; after: number[] }

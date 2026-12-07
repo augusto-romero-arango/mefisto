@@ -68,7 +68,7 @@ import {
   runFromStatus,
   statusPath,
   steps,
-  toolingIssueOf,
+  launchOf,
   usedColumns,
   historianFrom,
   isAgentActive,
@@ -88,6 +88,7 @@ import {
   withMergeOutcomes,
   liveTape,
 } from './logic'
+import type { InternalPipeline } from './logic'
 import { DEFAULT_COLOR, HEIGHT, PALETTE, RASTER_ROWS, face, sprite } from './sprites'
 
 const PANE = 'mefisto-divine-wager'
@@ -254,10 +255,11 @@ async function startTail($: EngineInterface, name: string) {
 }
 
 // En un batch cada eslabon se sigue igual que un /mefisto-tooling suelto, pero el log acumula todos los issues.
-async function watch($: EngineInterface, issue: string, sinceMs: number, keepLines = false) {
+async function watch($: EngineInterface, issue: string, sinceMs: number, keepLines = false, pipeline: InternalPipeline = 'mefisto-tooling') {
   await stopTail()
   watchSinceMs = sinceMs
   const run: PipelineRun = {
+    pipeline,
     issue,
     title: '',
     stage: 'setup',
@@ -353,7 +355,7 @@ async function finish($: EngineInterface, run: PipelineRun) {
 
 async function fromHistory($: EngineInterface, prev: PipelineRun): Promise<PipelineRun> {
   const { stdout } = await runInRepo($, ['tail', '-n', '50', HISTORY]).catch(() => ({ stdout: '' }))
-  const done = finishedFromHistory(stdout, prev.issue, Math.min(prev.startedMs, watchSinceMs))
+  const done = finishedFromHistory(stdout, prev.issue, Math.min(prev.startedMs, watchSinceMs), prev.pipeline)
   if (!done) return prev
   const isFailed = done.state === 'failed'
   return {
@@ -496,7 +498,7 @@ async function poll($: EngineInterface) {
     if (!prev || prev.state !== 'running') return
 
     let next: PipelineRun = prev
-    const status = statusPath(prev.issue)
+    const status = statusPath(prev.issue, prev.pipeline)
     if (await $.fs.exists(await inRepo($, status))) {
       const raw = await $.fs.read(await inRepo($, status)).catch(() => '')
       const parsed = runFromStatus(raw, prev)
@@ -521,7 +523,7 @@ async function poll($: EngineInterface) {
 
     if (next.state === 'running') {
       const entries = await $.fs.list(await inRepo($, LOG_DIR)).catch(() => [])
-      const name = pickEventsFile(entries, next.issue, Math.min(next.startedMs, watchSinceMs))
+      const name = pickEventsFile(entries, next.issue, Math.min(next.startedMs, watchSinceMs), next.pipeline)
       if (name && name !== next.eventsFile) {
         next = { ...next, eventsFile: name }
         await startTail($, name)
@@ -994,11 +996,11 @@ export const register: Register = on => {
       if (ran.deny === undefined && ran.isError !== true) await watchBatch($, batchIssues, launchedMs)
       return ran
     }
-    const issue = isInteractive ? toolingIssueOf(e.command) : null
-    if (!issue) return next(e)
+    const launch = isInteractive ? launchOf(e.command) : null
+    if (!launch) return next(e)
     const ran = await next(e)
     if (ran.deny === undefined && ran.isError !== true) {
-      await watch($, issue, launchedMs)
+      await watch($, launch.issue, launchedMs, false, launch.pipeline)
     }
     return ran
   })

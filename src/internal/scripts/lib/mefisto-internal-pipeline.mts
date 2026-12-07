@@ -170,6 +170,9 @@ export interface StageContext {
   issue: string
   issueTitle: string
   issueContext: string
+  issueLabels: readonly string[]
+  /** Checkout desde el que corre el pipeline: su `node_modules/` y su `.mefisto/` son compartidos. */
+  repoRoot: string
   projectName: string
   worktree: string
   snapshot: string
@@ -732,6 +735,8 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
       issue,
       issueTitle,
       issueContext,
+      issueLabels: view.labels,
+      repoRoot,
       projectName: repo.projectName,
       worktree,
       snapshot,

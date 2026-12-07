@@ -206,7 +206,14 @@ describe('status de la corrida', () => {
 describe('lectura del issue', () => {
   test('titulo y cuerpo decodificados; sin cierre:manual el PR cierra el issue', () => {
     const issue = parseToolingIssue(JSON.stringify({ body: 'linea "1"\nlinea 2\n', labels: [{ name: 'tipo:tooling' }], number: 7, state: 'OPEN', title: 'Usar "comillas"' }))
-    assert.deepEqual(issue, { state: 'OPEN', title: 'Usar "comillas"', body: 'linea "1"\nlinea 2', manualClose: false })
+    assert.deepEqual(issue, { state: 'OPEN', title: 'Usar "comillas"', body: 'linea "1"\nlinea 2', manualClose: false, labels: ['tipo:tooling'] })
+  })
+  test('las labels se leen por nombre; sin labels la lista queda vacia', () => {
+    assert.deepEqual(parseToolingIssue('{"labels":[{"name":"tipo:refactor"},{"name":"estado:listo"},{"id":3}],"state":"OPEN","title":"t","body":"b"}').labels, [
+      'tipo:refactor',
+      'estado:listo',
+    ])
+    assert.deepEqual(parseToolingIssue('{"state":"OPEN","title":"t","body":"b"}').labels, [])
   })
   test('con el label cierre:manual el PR solo lo referencia', () => {
     assert.equal(parseToolingIssue('{"labels":[{"name":"cierre:manual"}],"state":"OPEN","title":"t","body":"b"}').manualClose, true)

@@ -7,6 +7,7 @@
 //   node src/internal/scripts/mefisto-herdr-pipeline.mts --tooling 42 [--from-stage N]
 //   node src/internal/scripts/mefisto-herdr-pipeline.mts --tooling 42 --models 'reviewer=<modelo>'
 //   node src/internal/scripts/mefisto-herdr-pipeline.mts --tooling 42 --variant experimento-a
+//   node src/internal/scripts/mefisto-herdr-pipeline.mts --tdd 42   # pipeline TDD (MEF-ADR-0059)
 //   node src/internal/scripts/mefisto-herdr-pipeline.mts --batch 42 43 44
 //
 // Reutiliza (o crea) un pane de ejecucion en el workspace herdr actual y le teclea el runner,
@@ -71,6 +72,7 @@ export interface MefistoHerdrDeps {
 export function usage(self: string): string {
   return [
     `Uso: node ${self} --tooling <issue> [--from-stage N] [--models 'agente=modelo[,...]'] [--timeouts 'agente=segundos[,...]'] [--variant <label>]`,
+    `     node ${self} --tdd <issue> [mismos flags que --tooling]`,
     `     node ${self} --batch <issue1> <issue2> ...`,
     '',
     'Interfaz herdr de los pipelines internos: reutiliza (o crea) un pane',
@@ -239,15 +241,16 @@ export async function mefistoHerdrPipeline(deps: MefistoHerdrDeps): Promise<numb
     const [mode = '', ...rest] = remaining
     if (mode === '--help' || mode === '-h') {
       deps.out(usage(self))
-    } else if (mode === '--tooling') {
+    } else if (mode === '--tooling' || mode === '--tdd') {
       requireHerdrContext()
+      const name = mode === '--tdd' ? 'mefisto-tdd' : 'mefisto-tooling'
       const issue = rest[0]
       if (issue === undefined) {
-        abort("Falta el numero de issue. Uso: --tooling <issue> [--from-stage N] [--models 'agente=modelo[,...]'] [--timeouts 'agente=segundos[,...]'] [--variant <label>]")
+        abort(`Falta el numero de issue. Uso: ${mode} <issue> [--from-stage N] [--models 'agente=modelo[,...]'] [--timeouts 'agente=segundos[,...]'] [--variant <label>]`)
       }
-      const title = variant !== '' ? `mefisto-tooling #${issue} (${variant})` : `mefisto-tooling #${issue}`
+      const title = variant !== '' ? `${name} #${issue} (${variant})` : `${name} #${issue}`
       await dispatchToPane(title, issue as string, [
-        join(scriptDir, 'mefisto-tooling-pipeline.mts'),
+        join(scriptDir, `${name}-pipeline.mts`),
         issue as string,
         ...words(fromStage),
         ...(models !== '' ? ['--models', models] : []),

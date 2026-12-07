@@ -5,6 +5,7 @@
 //   node src/internal/scripts/mefisto-launch-pipeline.mts --tooling 42 --from-stage 2   # retomar
 //   node src/internal/scripts/mefisto-launch-pipeline.mts --tooling 42 --models 'writer=<modelo>'
 //   node src/internal/scripts/mefisto-launch-pipeline.mts --tooling 42 --variant experimento-a
+//   node src/internal/scripts/mefisto-launch-pipeline.mts --tdd 42   # pipeline TDD (MEF-ADR-0059)
 //   node src/internal/scripts/mefisto-launch-pipeline.mts --batch 42 43 44   # secuencial
 //
 // Dos modos de UI (MEF-ADR-0057 decision 5), elegidos en este orden:
@@ -14,7 +15,7 @@
 //      mefisto-herdr-pipeline.mts, que aborta si no hay contexto herdr.
 //   3. En cualquier otro caso, desacoplado sin cinta: el report log y el visor en otra terminal.
 //
-// --from-stage, --models y --variant (en cualquier posicion) solo valen con --tooling y se
+// --from-stage, --models y --variant (en cualquier posicion) solo valen con --tooling o --tdd y se
 // propagan al pipeline, que valida rango y formato antes de crear el worktree.
 
 import { mkdirSync } from 'node:fs'
@@ -69,7 +70,12 @@ const { red: RED, green: GREEN, yellow: YELLOW, blue: BLUE, bold: BOLD, reset: N
 export function usage(self: string): string {
   return [
     `Uso: node ${self} --tooling <issue> [--from-stage N] [--models 'agente=modelo[,...]'] [--timeouts 'agente=segundos[,...]'] [--variant <label>]`,
+    `     node ${self} --tdd <issue> [mismos flags que --tooling]`,
     `     node ${self} --batch <issue1> <issue2> ...`,
+    '',
+    '  --tdd  (MEF-ADR-0059) Pipeline TDD para codigo del plugin: test-writer,',
+    '         implementer y reviewer (stages 1-3, agentes test-writer,',
+    '         implementer y reviewer para --models y --timeouts).',
     '',
     `  Modo de UI (MEFISTO_UI). ${VALID_UI_MODES}`,
     '              Sin MEFISTO_UI: desacoplado con MEFISTO_RUNTIME=claude; si no,',
@@ -200,7 +206,7 @@ export async function mefistoLaunchPipeline(ctx: MefistoLaunchContext): Promise<
       if (check.gitStderr !== '') ctx.err(check.gitStderr)
       if (!check.ok) abort(check.abort)
       if (check.ok) for (const warning of check.warnings) warn(warning)
-    } else if (mode !== '--tooling') {
+    } else if (mode !== '--tooling' && mode !== '--tdd') {
       abort(`Argumento no reconocido: ${mode}`)
     }
 
@@ -222,20 +228,21 @@ export async function mefistoLaunchPipeline(ctx: MefistoLaunchContext): Promise<
     }
 
     const flags = extractWrapperFlags(rest, abort)
-    if (mode === '--tooling') {
+    if (mode === '--tooling' || mode === '--tdd') {
+      const name = mode === '--tdd' ? 'mefisto-tdd' : 'mefisto-tooling'
       const issue = flags.remaining[0]
-      if (issue === undefined) abort('Falta el numero de issue. Uso: --tooling <issue> [--from-stage N]')
+      if (issue === undefined) abort(`Falta el numero de issue. Uso: ${mode} <issue> [--from-stage N]`)
       touch(eventsLog, ctx.now())
       mkdirSync(logsDir, { recursive: true })
-      const reportLog = join(logsDir, `mefisto-tooling-run-${runStamp(ctx.now())}-issue-${issue}.report.log`)
-      launchRun(reportLog, 'mefisto-tooling-pipeline', [
+      const reportLog = join(logsDir, `${name}-run-${runStamp(ctx.now())}-issue-${issue}.report.log`)
+      launchRun(reportLog, `${name}-pipeline`, [
         issue as string,
         ...flags.fromStage,
         ...flags.models,
         ...flags.timeouts,
         ...flags.variant,
       ])
-      report(`Pipeline mefisto-tooling iniciado para issue #${issue}`, reportLog, issue as string)
+      report(`Pipeline ${name} iniciado para issue #${issue}`, reportLog, issue as string)
     } else {
       const issues = flags.remaining
       if (issues.length === 0) abort('Debes especificar al menos un issue. Uso: --batch 42 43 44')

@@ -196,7 +196,7 @@ describe('uso, ayuda y argumentos rechazados', () => {
   test('sin argumentos imprime el uso y sale con 1; --help y -h, con 0', async () => {
     const empty = await launcher([])
     assert.equal(empty.code, 1)
-    assert.ok(empty.out.startsWith(`Uso: node ${self()} --tooling <issue> [--from-stage N] [--models 'agente=modelo[,...]'] [--timeouts 'agente=segundos[,...]'] [--variant <label>]\n     node ${self()} --batch <issue1> <issue2> ...\n`))
+    assert.ok(empty.out.startsWith(`Uso: node ${self()} --tooling <issue> [--from-stage N] [--models 'agente=modelo[,...]'] [--timeouts 'agente=segundos[,...]'] [--variant <label>]\n     node ${self()} --tdd <issue> [mismos flags que --tooling]\n     node ${self()} --batch <issue1> <issue2> ...\n`))
     assert.ok(empty.out.endsWith('                  invalido aborta ANTES de crear el worktree.\n'))
     for (const flag of ['--help', '-h']) {
       const run = await launcher([flag], { env: { MEFISTO_UI: 'sesion' } })
@@ -222,6 +222,28 @@ describe('uso, ayuda y argumentos rechazados', () => {
     const run = await launcher(['42'])
     assertAborts(run, 'Argumento no reconocido: 42')
     assert.equal(run.err, '\n\u001b[0;31m\u001b[1mx Argumento no reconocido: 42\u001b[0m\n')
+  })
+})
+
+describe('--tdd desacoplado (MEF-ADR-0059)', () => {
+  test('lanza mefisto-tdd-pipeline con issue y flags en orden, y su propio report log', async () => {
+    const run = await launcher(['--tdd', '42', '--timeouts', 'implementer=3600', '--from-stage', '2', '--models', 'test-writer=x'])
+    const { script, argv, spec } = launched(run)
+    assert.equal(script, 'mefisto-tdd-pipeline.mts')
+    assert.deepEqual(argv, ['42', '--from-stage', '2', '--models', 'test-writer=x', '--timeouts', 'implementer=3600'])
+    const report = join(run.root, '.mefisto', 'pipeline', 'logs', `mefisto-tdd-run-${STAMP}-issue-42.report.log`)
+    assert.equal(spec.reportLog, report)
+    assert.match(run.out, /Pipeline mefisto-tdd iniciado para issue #42/)
+  })
+
+  test('sin issue aborta con el uso de --tdd', async () => {
+    const run = await launcher(['--tdd'])
+    assertAborts(run, 'Falta el numero de issue. Uso: --tdd <issue> [--from-stage N]')
+  })
+
+  test('el uso documenta --tdd', async () => {
+    const run = await launcher(['--help'])
+    assert.match(run.out, /--tdd <issue>/)
   })
 })
 

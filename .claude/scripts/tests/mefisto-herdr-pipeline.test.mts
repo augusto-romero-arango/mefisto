@@ -116,6 +116,15 @@ describe('herencia de MEFISTO_RUNTIME y MEFISTO_MODELS_FILE (issue #872)', () =>
     assert.match(run.fake.typed[0]?.line ?? '', /^node "[^"]+mefisto-herdr-pipeline\.mts" "--_pane-runner" "--dispatch" "[^"]+\.json"$/)
   })
 
+  test('--tdd reenvia al pipeline TDD con issue y flags, en un pane mefisto-tdd (MEF-ADR-0059)', async () => {
+    const run = await runHerdr(['--tdd', '872', '--timeouts', 'implementer=3600'], { env: { MEFISTO_RUNTIME: 'claude' } })
+    assert.equal(run.code, 0, run.err)
+    const spec = lastSpec(run.fake)
+    assert.ok(spec?.command[0]?.endsWith('mefisto-tdd-pipeline.mts'))
+    assert.deepEqual(spec?.command.slice(1), ['872', '--timeouts', 'implementer=3600'])
+    assert.equal(spec?.title, 'mefisto-tdd #872')
+  })
+
   test('--tooling lleva el runtime fake y MEFISTO_MODELS_FILE', async () => {
     const run = await runHerdr(['--tooling', '872'], { env: { MEFISTO_RUNTIME: 'fake', MEFISTO_MODELS_FILE: '/tmp/modelos-de-mentira.json' } })
     assert.equal(run.code, 0, run.err)

@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { RELEASE_STEPS, bumpVersion, currentReleaseStep, finishRelease, isConsolidated, releaseBranchOf, releaseChecklist, releaseHeader, releaseInvocationOf, releaseIssuesOf, releasePlan, releaseTagOf, withObservedSteps, bitacoraPrOf, fieldNoteNamesOf, pendingNotes, processedDirsOf, withProcessedNotes, finishMerge, ghMergeNumbersOf, isGhMergeRun, mergeCounts, mergeHeader, mergeOutcomesOf, mergePromptArgs, mergePrsOf, withMergeOutcomes, agentFlagOf, historianFrom, isAgentActive, liveTape, isReleasePrompt, isReleaseRun, holdOf, holdText, bitacoraPrompt, changelogOf, fieldNotesIn, releaseArgsOf, releaseOptions, mergeArgsOf, mergeOptions, parseOpenPrs, withoutHeredocs, fmtCost, issueStatsFromHistory, statsPending, fitTitle, summaryTitleWidth, statsTotal, currentRowParts, totalRowText, batchFromStatus, batchIssuesOf, batchPr, batchSummary, issueMark, newlyMerged, readyRows, titlesOf, toolingOf, waitingFace, cropGrid, pageOf, parseNextOrder, sequentialOf, finishedFromHistory, mascotPose, parseEvent, usedColumns, relative, pickEventsFile, steps, stampToMs, toolingIssueOf } from './logic'
+import { RELEASE_STEPS, bumpVersion, currentReleaseStep, finishRelease, isConsolidated, releaseBranchOf, releaseChecklist, releaseHeader, releaseInvocationOf, releaseIssuesOf, releasePlan, releaseTagOf, withObservedSteps, bitacoraPrOf, fieldNoteNamesOf, pendingNotes, processedDirsOf, withProcessedNotes, finishMerge, ghMergeNumbersOf, isGhMergeRun, mergeCounts, mergeHeader, mergeOutcomesOf, mergePromptArgs, mergePrsOf, withMergeOutcomes, agentFlagOf, historianFrom, isAgentActive, liveTape, isReleasePrompt, isReleaseRun, holdOf, holdText, bitacoraPrompt, changelogOf, fieldNotesIn, releaseArgsOf, releaseOptions, mergeArgsOf, mergeOptions, parseOpenPrs, withoutHeredocs, fmtCost, issueStatsFromHistory, statsPending, fitTitle, summaryTitleWidth, statsTotal, currentRowParts, totalRowText, batchFromStatus, batchIssuesOf, batchPr, batchSummary, issueMark, newlyMerged, readyRows, titlesOf, toolingOf, waitingFace, cropGrid, pageOf, parseNextOrder, sequentialOf, finishedFromHistory, mascotPose, parseEvent, usedColumns, relative, pickEventsFile, steps, stampToMs, toolingIssueOf, launchOf, statusPath, agentOfEventsFile, runFromStatus } from './logic'
 
 test('detecta el lanzamiento de /mefisto-tooling', async () => {
   expect(toolingIssueOf('MEFISTO_RUNTIME=claude node src/internal/scripts/mefisto-launch-pipeline.mts --tooling 2059')).toBe('2059')
@@ -458,4 +458,59 @@ test('la fila del issue en curso y el total que la incluye', async () => {
   expect(totalRowText(done, 60_000, 0)).toBe(`  total ${'2'.padEnd(12)} 06:00    $0.35`)
   expect(totalRowText(done, null, 0)).toBe(`  total ${'1'.padEnd(12)} 05:00    $0.35`)
   expect(totalRowText([], 60_000, 0)).toBe(`  total ${'1'.padEnd(12)} 01:00    $?`)
+})
+
+test('detecta el lanzamiento de /mefisto-implement con su pipeline (MEF-ADR-0059)', async () => {
+  expect(launchOf('node src/internal/scripts/mefisto-launch-pipeline.mts --tdd 77 --timeouts implementer=3600')).toEqual({ pipeline: 'mefisto-tdd', issue: '77' })
+  expect(launchOf('node src/internal/scripts/mefisto-launch-pipeline.mts --tooling 76')).toEqual({ pipeline: 'mefisto-tooling', issue: '76' })
+  expect(launchOf('git status')).toBe(null)
+  expect(toolingIssueOf('node src/internal/scripts/mefisto-launch-pipeline.mts --tdd 77')).toBe(null)
+})
+
+test('status y events.jsonl del pipeline TDD', async () => {
+  expect(statusPath('77', 'mefisto-tdd')).toBe('.mefisto/pipeline/pipeline-status-mefisto-tdd-77.json')
+  expect(statusPath('77')).toBe('.mefisto/pipeline/pipeline-status-mefisto-tooling-77.json')
+  const since = stampToMs('20261206-100000')
+  const entries = [
+    { name: 'mefisto-tdd-stage-1-test-writer-20261206-100500-issue-77.events.jsonl', mtimeMs: 10 },
+    { name: 'mefisto-tdd-stage-2-implementer-20261206-100500-issue-77.events.jsonl', mtimeMs: 20 },
+    { name: 'mefisto-tooling-stage-2-reviewer-20261206-100500-issue-77.events.jsonl', mtimeMs: 30 },
+  ]
+  expect(pickEventsFile(entries, '77', since, 'mefisto-tdd')).toBe('mefisto-tdd-stage-2-implementer-20261206-100500-issue-77.events.jsonl')
+  expect(pickEventsFile(entries, '77', since)).toBe('mefisto-tooling-stage-2-reviewer-20261206-100500-issue-77.events.jsonl')
+  expect(agentOfEventsFile('mefisto-tdd-stage-1-test-writer-20261206-100500-issue-77.events.jsonl')).toBe('test-writer')
+  expect(agentOfEventsFile('mefisto-tooling-stage-1-writer-20261206-100500-issue-77.events.jsonl')).toBe('writer')
+})
+
+test('el historial del pipeline TDD cierra su corrida', async () => {
+  const tail = [
+    JSON.stringify({ pipeline: 'mefisto-tooling', issue: '77', started: '20261206-100000', pr: 'tooling' }),
+    JSON.stringify({ pipeline: 'mefisto-tdd', issue: '77', started: '20261206-100000', pr: 'tdd' }),
+  ].join('\n')
+  expect(finishedFromHistory(tail, '77', stampToMs('20261206-100000'), 'mefisto-tdd')?.pr).toBe('tdd')
+  expect(finishedFromHistory(tail, '77', stampToMs('20261206-100000'))?.pr).toBe('tooling')
+})
+
+test('los stages del pipeline TDD, con el merge dentro del reviewer', async () => {
+  const run = {
+    issue: '77', title: '', stage: '2-implementer', state: 'running' as const, startedMs: 0, finishedMs: null,
+    agents: {}, pr: null, lastError: null, eventsFile: null, pipeline: 'mefisto-tdd' as const,
+  }
+  expect(steps(run).map(s => s.name)).toEqual(['setup', 'test-writer', 'implementer', 'reviewer', 'done'])
+  expect(steps(run).map(s => s.mark)).toEqual(['done', 'done', 'current', 'pending', 'pending'])
+  expect(steps({ ...run, stage: 'merge-implementer' }).map(s => s.mark)).toEqual(['done', 'done', 'done', 'current', 'pending'])
+})
+
+test('la mascota del test-writer es el tester; la del implementer, el desarrollador', async () => {
+  const run = { issue: '77', title: '', stage: '1-test-writer', state: 'running', startedMs: 0, finishedMs: null, agents: {}, pr: null, lastError: null, eventsFile: null, pipeline: 'mefisto-tdd' } as const
+  const tool = (text: string) => ({ ts: '', kind: 'tool', text }) as const
+  expect(mascotPose(run, tool('Write a.test.mts'))).toEqual({ role: 'tester', state: 'trabajando' })
+  expect(mascotPose(run, undefined)).toEqual({ role: 'tester', state: 'pensando' })
+  expect(mascotPose({ ...run, stage: '2-implementer' }, tool('Edit a.mts'))).toEqual({ role: 'desarrollador', state: 'trabajando' })
+  expect(mascotPose({ ...run, stage: '3-reviewer' }, tool('Edit a.mts'))).toEqual({ role: 'revisor', state: 'corrigiendo' })
+})
+
+test('leer el status conserva el pipeline de la corrida seguida', async () => {
+  const prev = { issue: '77', title: '', stage: 'setup', state: 'running' as const, startedMs: 0, finishedMs: null, agents: {}, pr: null, lastError: null, eventsFile: null, pipeline: 'mefisto-tdd' as const }
+  expect(runFromStatus(JSON.stringify({ issue: 77, stage: '1-test-writer', state: 'running' }), prev)?.pipeline).toBe('mefisto-tdd')
 })
