@@ -42,3 +42,22 @@ issue `nightly-rojo` con el cuerpo de `mefisto-nightly-report.mts`, que lee el
 `results.tsv` que deja el reporter `lib/mefisto-nightly-reporter.mts` en cada job.
 No es gate de ningun stage interno: los prompts de `mefisto-tooling-pipeline.mts`
 cierran con `scripts/tests/guards.test.mts` mas los tests del diff.
+
+## Librerias del pipeline TDD interno (MEF-ADR-0059)
+
+Las piezas que el pipeline TDD interno usa en sus gates, en `lib/`:
+
+- `mefisto-test-paths.mts`: que ruta es de test (tests, helpers y fixtures), la
+  frontera de lo ejecutable entre `/mefisto-tooling` y TDD, la lista de archivos
+  de la suite y el verde dirigido (tests tocados, los que importan lo cambiado y
+  `scripts/tests/guards.test.mts`).
+- `mefisto-test-results-reporter.mts`: reporter de `node --test` con un caso por
+  test hoja y el fallo de carga de un archivo distinto del fallo de un test.
+- `mefisto-test-run.mts`: corre una lista de archivos o la suite completa (con los
+  limites de rendimiento de CI), re-corre archivos aislados y serializa la suite
+  completa entre corridas con un lock de directorio.
+- `mefisto-typecheck.mts`: `tsc` del toolchain fijado, instalado en el
+  `node_modules/` del checkout principal; si no se puede instalar, el gate queda
+  no disponible y nunca pasa en verde.
+- `mefisto-tdd-gates.mts`: decisiones puras de rojo, verde, tests intactos,
+  perdida de tests y rojos preexistentes en `origin/main`.
