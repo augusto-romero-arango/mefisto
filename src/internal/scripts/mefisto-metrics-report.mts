@@ -3,11 +3,12 @@
 // Uso:
 //   node src/internal/scripts/mefisto-metrics-report.mts
 //   node src/internal/scripts/mefisto-metrics-report.mts --desde 2026-07-01
+//   node src/internal/scripts/mefisto-metrics-report.mts --pipeline tdd
 //
-// Responde donde se va el tiempo de un issue de tooling interno: agrega las corridas
-// "mefisto-tooling" de pipeline-history.jsonl (ranking de herramientas, reparto API vs no-API
-// del wall-clock agregado, por corrida y writer vs reviewer, deriva semanal y mensual, y
-// agregados por harness_version y por runtime). Solo lectura.
+// Responde donde se va el tiempo de un issue interno: agrega las corridas de un pipeline
+// ("mefisto-tooling" por defecto, "mefisto-tdd" con --pipeline tdd) de pipeline-history.jsonl
+// (ranking de herramientas, reparto API vs no-API del wall-clock agregado, por corrida y por
+// agente, deriva semanal y mensual, y agregados por harness_version y por runtime). Solo lectura.
 //
 // El historial se lee de la ubicacion canonica y de la legacy: las corridas viejas se quedan
 // en la legacy sin migrar, y leer una sola partiria la serie. Las corridas sin "metrics" se
@@ -69,10 +70,11 @@ import { stateDirs } from '../../../scripts/lib/state.mts'
 import { assertInMefisto } from './lib/mefisto-repo.mts'
 import type { MefistoRepo } from './lib/mefisto-repo.mts'
 
-const HELP = `Uso: mefisto-metrics-report.mts [--desde YYYY-MM-DD]
+const HELP = `Uso: mefisto-metrics-report.mts [--desde YYYY-MM-DD] [--pipeline tooling|tdd]
 
-Reporte agregado de las corridas del pipeline mefisto-tooling: ranking de
-herramientas, reparto del wall-clock (API vs no-API, writer vs reviewer),
+Reporte agregado de las corridas de un pipeline interno (mefisto-tooling por
+defecto; --pipeline tdd para mefisto-tdd, MEF-ADR-0059): ranking de
+herramientas, reparto del wall-clock (API vs no-API, por agente),
 deriva temporal semanal/mensual y agregados por harness_version (que version
 corrio cada corrida, con harness_sha por-corrida en "Por corrida") y por
 runtime (con que runtime corrio cada corrida). Solo lectura.`
@@ -86,11 +88,35 @@ interface ToolingRun extends Run {
   runtime: string
 }
 
-type Agent = 'writer' | 'reviewer'
+/** Un pipeline interno: su nombre en el historial y sus agentes, en el orden de sus stages. */
+interface PipelineProfile {
+  name: string
+  agents: ReadonlyArray<readonly [key: string, label: string]>
+}
 
-const normalized = new WeakMap<JsonObject, Partial<Record<Agent, JsonObject | null>>>()
+const TOOLING: PipelineProfile = {
+  name: 'mefisto-tooling',
+  agents: [
+    ['writer', 'Writer'],
+    ['reviewer', 'Reviewer'],
+  ],
+}
 
-function metricsOf(entry: JsonObject, agent: Agent): JsonObject | null {
+export const PIPELINES: Record<string, PipelineProfile> = {
+  tooling: TOOLING,
+  tdd: {
+    name: 'mefisto-tdd',
+    agents: [
+      ['test-writer', 'Test writer'],
+      ['implementer', 'Implementer'],
+      ['reviewer', 'Reviewer'],
+    ],
+  },
+}
+
+const normalized = new WeakMap<JsonObject, Partial<Record<string, JsonObject | null>>>()
+
+function metricsOf(entry: JsonObject, agent: string): JsonObject | null {
   let cached = normalized.get(entry)
   if (cached === undefined) normalized.set(entry, (cached = {}))
   let metrics = cached[agent]
@@ -98,44 +124,41 @@ function metricsOf(entry: JsonObject, agent: Agent): JsonObject | null {
   return metrics
 }
 
-const both = (entry: JsonObject, ...keys: string[]): [Json, Json] => [
-  path(metricsOf(entry, 'writer'), ...keys),
-  path(metricsOf(entry, 'reviewer'), ...keys),
-]
-
-const total = ([writer, reviewer]: [Json, Json], fallback: Json): Json => add(alt(writer, fallback), alt(reviewer, fallback))
+const total = (values: Json[], fallback: Json): Json => values.map((value) => alt(value, fallback)).reduce((a, b) => add(a, b))
 
 // null solo cuando ningun agente dejo el dato; un 0 real sigue sumando como 0.
-function sumOrNull(pair: [Json, Json]): Json {
-  return pair[0] === null && pair[1] === null ? null : total(pair, 0)
+function sumOrNull(values: Json[]): Json {
+  return values.every((value) => value === null) ? null : total(values, 0)
 }
 
 const present = (values: Json[]): number => values.filter((value) => value !== null).length
 
-const ACCESSORS: RunAccessors = {
-  apiMs: (entry) => total(both(entry, 'api_duration_ms'), 0),
-  nonApiMs: (entry) => total(both(entry, 'non_api_ms'), 0),
-  toolCalls: (entry) => total(both(entry, 'tool_calls'), []),
-  turns: (entry) => sumOrNull(both(entry, 'turns')),
-  tokensInput: (entry) => sumOrNull(both(entry, 'tokens', 'input')),
-  tokensOutput: (entry) => sumOrNull(both(entry, 'tokens', 'output')),
-  cacheRead: (entry) => sumOrNull(both(entry, 'tokens', 'cache_read')),
-  cacheWrite: (entry) => sumOrNull(both(entry, 'tokens', 'cache_write')),
-  reasoning: (entry) => sumOrNull(both(entry, 'tokens', 'reasoning')),
-  estimatedCost: (entry) => sumOrNull(both(entry, 'estimated_cost_usd')),
-  legacyCost: (entry) => sumOrNull(both(entry, 'legacy_reported_cost_usd')),
-  metricsAgents: (entry) => present([metricsOf(entry, 'writer'), metricsOf(entry, 'reviewer')]),
-  estimatedCostAgents: (entry) => present(both(entry, 'estimated_cost_usd')),
+function accessorsOf(agents: readonly string[]): RunAccessors {
+  const all = (entry: JsonObject, ...keys: string[]): Json[] => agents.map((agent) => path(metricsOf(entry, agent), ...keys))
+  return {
+    apiMs: (entry) => total(all(entry, 'api_duration_ms'), 0),
+    nonApiMs: (entry) => total(all(entry, 'non_api_ms'), 0),
+    toolCalls: (entry) => total(all(entry, 'tool_calls'), []),
+    turns: (entry) => sumOrNull(all(entry, 'turns')),
+    tokensInput: (entry) => sumOrNull(all(entry, 'tokens', 'input')),
+    tokensOutput: (entry) => sumOrNull(all(entry, 'tokens', 'output')),
+    cacheRead: (entry) => sumOrNull(all(entry, 'tokens', 'cache_read')),
+    cacheWrite: (entry) => sumOrNull(all(entry, 'tokens', 'cache_write')),
+    reasoning: (entry) => sumOrNull(all(entry, 'tokens', 'reasoning')),
+    estimatedCost: (entry) => sumOrNull(all(entry, 'estimated_cost_usd')),
+    legacyCost: (entry) => sumOrNull(all(entry, 'legacy_reported_cost_usd')),
+    metricsAgents: (entry) => present(agents.map((agent) => metricsOf(entry, agent))),
+    estimatedCostAgents: (entry) => present(all(entry, 'estimated_cost_usd')),
+  }
 }
 
-function wallSeconds(entry: JsonObject): Json {
-  const writer = path(entry, 'agents', 'writer', 'duration')
-  if (writer === null && path(entry, 'agents', 'reviewer', 'duration') === null) return null
-  return add(alt(writer, 0), alt(path(entry, 'agents', 'reviewer', 'duration'), 0))
+function wallSeconds(entry: JsonObject, agents: readonly string[]): Json {
+  const durations = agents.map((agent) => path(entry, 'agents', agent, 'duration'))
+  return durations.every((duration) => duration === null) ? null : total(durations, 0)
 }
 
 // `metrics` de un agente que no es un objeto se lee como ausente, sin fallar.
-function hasMetrics(entry: JsonObject, agent: Agent): boolean {
+function hasMetrics(entry: JsonObject, agent: string): boolean {
   const slot = path(entry, 'agents', agent)
   try {
     return alt(get(slot, 'metrics'), null) !== null
@@ -145,20 +168,20 @@ function hasMetrics(entry: JsonObject, agent: Agent): boolean {
   }
 }
 
-function toRun(entry: JsonObject): ToolingRun {
+function toRun(entry: JsonObject, agents: readonly string[]): ToolingRun {
   const version = get(entry, 'harness_version')
   const runtime = get(entry, 'runtime')
   return {
     entry,
-    wallS: wallSeconds(entry),
-    hasMetrics: hasMetrics(entry, 'writer') || hasMetrics(entry, 'reviewer'),
+    wallS: wallSeconds(entry, agents),
+    hasMetrics: agents.some((agent) => hasMetrics(entry, agent)),
     ts: parseStarted(get(entry, 'started')),
     version: typeof version === 'string' ? version : NO_VERSION,
     runtime: typeof runtime === 'string' ? runtime : NO_RUNTIME,
   }
 }
 
-function summarizeAgent(runs: ToolingRun[], agent: Agent): JsonObject {
+function summarizeAgent(runs: ToolingRun[], agent: string): JsonObject {
   const metrics = runs.map((run) => metricsOf(run.entry, agent)).filter((item) => item !== null)
   const toolCalls = metrics.map((item) =>
     alt(sum(iterate(alt(get(item, 'tool_calls'), [])).map((call) => get(call, 'count'))), 0),
@@ -173,23 +196,27 @@ function buildComparison(monthly: JsonObject[]): Json {
   return { first, last, deltas: comparisonDeltas(first, last, 'Wall medio (issue)') }
 }
 
-function byRuntime(runs: ToolingRun[]): JsonObject[] {
+function byRuntime(runs: ToolingRun[], accessors: RunAccessors): JsonObject[] {
   const groups = groupBy(runs, (run) => run.runtime).map(
-    (group): JsonObject => ({ ...groupSummary(group, ACCESSORS), runtime: group[0]?.runtime ?? NO_RUNTIME }),
+    (group): JsonObject => ({ ...groupSummary(group, accessors), runtime: group[0]?.runtime ?? NO_RUNTIME }),
   )
   return sortBy(groups, (group) => [get(group, 'runtime') === NO_RUNTIME, get(group, 'runtime')])
 }
 
 /**
- * Agrega las corridas "mefisto-tooling" del historial en un objeto. `desde` es `''` o
- * `YYYY-MM-DD`. Devuelve `null` si el historial trae tipos con los que no se puede operar.
+ * Agrega las corridas del pipeline `pipeline` (clave de PIPELINES) del historial en un objeto.
+ * `desde` es `''` o `YYYY-MM-DD`. Devuelve `null` si el historial trae tipos con los que no se
+ * puede operar.
  */
-export function computeMetricsReport(content: string, desde: string): JsonObject | null {
+export function computeMetricsReport(content: string, desde: string, pipeline = 'tooling'): JsonObject | null {
+  const profile = PIPELINES[pipeline] ?? TOOLING
+  const agents = profile.agents.map(([key]) => key)
+  const ACCESSORS = accessorsOf(agents)
   try {
     const runs = parseHistory(content)
-      .filter((entry) => get(entry, 'pipeline') === 'mefisto-tooling')
+      .filter((entry) => get(entry, 'pipeline') === profile.name)
       .filter((entry) => inWindow(entry, desde, ''))
-      .map(toRun)
+      .map((entry) => toRun(entry, agents))
     const legacy = runs.filter((run) => !run.hasMetrics)
     const instrumented = runs.filter((run) => run.hasMetrics)
     const weekly = periodSummary(runs, weekKey, ACCESSORS)
@@ -210,12 +237,11 @@ export function computeMetricsReport(content: string, desde: string): JsonObject
           const sha = get(run.entry, 'harness_sha')
           return { harness_sha: typeof sha === 'string' ? sha : null }
         }),
-        writer: summarizeAgent(instrumented, 'writer'),
-        reviewer: summarizeAgent(instrumented, 'reviewer'),
+        ...Object.fromEntries(agents.map((agent) => [agent, summarizeAgent(instrumented, agent)])),
       },
       series: { weekly, monthly },
       by_version: byVersion(runs, ACCESSORS),
-      by_runtime: byRuntime(runs),
+      by_runtime: byRuntime(runs, ACCESSORS),
       legacy: { count: legacy.length, issues: legacyIssues(legacy) },
       comparison: buildComparison(monthly),
     }
@@ -225,7 +251,7 @@ export function computeMetricsReport(content: string, desde: string): JsonObject
   }
 }
 
-function renderHeader(io: ReportIo, agg: JsonObject): void {
+function renderHeader(io: ReportIo, agg: JsonObject, profile: PipelineProfile): void {
   const meta = (key: string): string => raw(path(agg, 'meta', key))
   const or = (key: string, missing: string): string => raw(alt(path(agg, 'meta', key), missing))
   io.out(RULE_MAJOR)
@@ -233,7 +259,7 @@ function renderHeader(io: ReportIo, agg: JsonObject): void {
   io.out(RULE_MAJOR)
   io.out(`Filtro --desde: ${or('desde', '(todo el historico)')}`)
   io.out(
-    `Corridas mefisto-tooling en la ventana: ${meta('total')} (instrumentadas: ${meta('instrumented')}, sin instrumentar: ${meta('legacy')})`,
+    `Corridas ${profile.name} en la ventana: ${meta('total')} (instrumentadas: ${meta('instrumented')}, sin instrumentar: ${meta('legacy')})`,
   )
   io.out(
     `Costo estimado con valor: ${meta('estimated_cost_runs')} corridas (completas: ${meta('estimated_cost_complete_runs')}, parciales: ${meta('estimated_cost_partial_runs')}); sin estimacion: ${meta('estimated_cost_missing_runs')}`,
@@ -297,7 +323,7 @@ const AGENT_ROWS = [
   '  de la cual no-API',
 ]
 
-function renderWallclock(io: ReportIo, agg: Json): void {
+function renderWallclock(io: ReportIo, agg: Json, profile: PipelineProfile): void {
   if (!renderWallclockAggregate(io, agg, RULE_MINOR)) return
   io.out('')
   io.out('Por corrida:')
@@ -309,12 +335,11 @@ function renderWallclock(io: ReportIo, agg: Json): void {
   }
 
   io.out('')
-  io.out('Writer vs Reviewer:')
-  const writer = agentColumn(path(agg, 'wallclock', 'writer'))
-  const reviewer = agentColumn(path(agg, 'wallclock', 'reviewer'))
-  const columns = '%-24s %14s %14s'
-  io.out(fmt(columns, '', 'Writer', 'Reviewer'))
-  AGENT_ROWS.forEach((label, index) => io.out(fmt(columns, label, writer[index] ?? '', reviewer[index] ?? '')))
+  io.out(`${profile.agents.map(([, label]) => label).join(' vs ')}:`)
+  const agentColumns = profile.agents.map(([key]) => agentColumn(path(agg, 'wallclock', key)))
+  const columns = `%-24s${' %14s'.repeat(profile.agents.length)}`
+  io.out(fmt(columns, '', ...profile.agents.map(([, label]) => label)))
+  AGENT_ROWS.forEach((label, index) => io.out(fmt(columns, label, ...agentColumns.map((column) => column[index] ?? ''))))
 }
 
 function renderComparison(io: ReportIo, agg: Json): void {
@@ -392,26 +417,46 @@ function historySources(root: string, env: NodeJS.ProcessEnv): { files: string[]
   return { files, label: files.length === 0 ? (candidates[0] ?? HISTORY) : files.join(' ') }
 }
 
+/** Saca `--pipeline` de `argv`; el resto lo valida parseDateFlags. */
+function pipelineFlag(argv: string[]): { pipeline: string; rest: string[] } {
+  const rest: string[] = []
+  let pipeline = 'tooling'
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index] ?? ''
+    if (arg !== '--pipeline' && !arg.startsWith('--pipeline=')) {
+      rest.push(arg)
+      continue
+    }
+    const value = arg === '--pipeline' ? argv[++index] : arg.slice('--pipeline='.length)
+    if (value === undefined || value === '') throw new CliError('ERROR: --pipeline requiere un valor: tooling o tdd')
+    if (PIPELINES[value] === undefined) throw new CliError(`ERROR: --pipeline espera tooling o tdd (recibido: '${value}')`)
+    pipeline = value
+  }
+  return { pipeline, rest }
+}
+
 function report(argv: string[], deps: ReportDeps): number {
   const repo = (deps.resolveRepo ?? assertInMefisto)(deps.cwd)
-  const flags = parseDateFlags(argv, ['--desde'], '--desde YYYY-MM-DD')
+  const { pipeline, rest } = pipelineFlag(argv)
+  const profile = PIPELINES[pipeline] ?? TOOLING
+  const flags = parseDateFlags(rest, ['--desde'], '--desde YYYY-MM-DD')
   if (flags === null) {
     outLines(deps, HELP)
     return 0
   }
 
   const { files, label } = historySources(repo.root, deps.env)
-  const agg = computeMetricsReport(readHistory(files), flags['--desde'] ?? '')
+  const agg = computeMetricsReport(readHistory(files), flags['--desde'] ?? '', pipeline)
   if (agg === null) throw new CliError(`ERROR: no se pudo procesar el historial (${label})`)
 
-  renderHeader(deps, agg)
+  renderHeader(deps, agg, profile)
   if (path(agg, 'meta', 'total') === 0) {
     deps.out('')
     deps.out('(sin corridas registradas en la ventana solicitada)')
     return 0
   }
   renderToolRanking(deps, agg, RULE_MINOR)
-  renderWallclock(deps, agg)
+  renderWallclock(deps, agg, profile)
   renderPeriodTable(deps, path(agg, 'series', 'weekly'), 'DERIVA TEMPORAL - SEMANAL', RULE_MINOR)
   renderPeriodTable(deps, path(agg, 'series', 'monthly'), 'DERIVA TEMPORAL - MENSUAL', RULE_MINOR)
   renderComparison(deps, agg)

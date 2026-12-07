@@ -423,8 +423,8 @@ describe('argumentos invalidos', () => {
   test('--help imprime el uso y sale con 0', () => {
     const { code, stdout } = report(['--help'])
     assert.equal(code, 0)
-    assert.equal(lines(stdout)[0], 'Uso: mefisto-metrics-report.mts [--desde YYYY-MM-DD]')
-    assert.equal(lines(stdout).length, 7)
+    assert.equal(lines(stdout)[0], 'Uso: mefisto-metrics-report.mts [--desde YYYY-MM-DD] [--pipeline tooling|tdd]')
+    assert.match(stdout, /--pipeline tdd/)
   })
 })
 
@@ -627,4 +627,59 @@ test('un tipo con el que no se puede operar hace fallar el reporte entero', () =
   assert.equal(code, 1)
   assert.equal(stdout, '')
   assert.equal(stderr, `ERROR: no se pudo procesar el historial (${legacyHistory()})`)
+})
+
+describe('--pipeline tdd (MEF-ADR-0059)', () => {
+  const agentRun = (duration: number, turns: number, cost: number) =>
+    `{"duration":${duration},"metrics":{"turns":${turns},"duration_ms":${duration * 1000},"duration_api_ms":${duration * 800},"non_api_ms":${duration * 200},"estimated_cost_usd":${cost},"tokens":{"input":1000,"output":100},"tool_calls":[{"name":"Bash","count":2,"duration_ms_sum":4000,"duration_ms_median":2000}]}}`
+  const TDD = [
+    `{"issue":"300","title":"tdd completo","pipeline":"mefisto-tdd","started":"20261201-090000","finished":"2026-12-01T09:20:00","state":"completed","agents":{"test-writer":${agentRun(300, 6, 0.2)},"implementer":${agentRun(500, 10, 0.5)},"reviewer":${agentRun(200, 4, 0.1)}},"pr":"http://x/300"}`,
+    `{"issue":"301","title":"tdd fallido en verde","pipeline":"mefisto-tdd","started":"20261202-090000","finished":"2026-12-02T09:10:00","state":"failed","stage":"implementer","agents":{"test-writer":${agentRun(100, 2, 0.1)},"implementer":{"duration":null,"metrics":null},"reviewer":{"duration":null,"metrics":null}},"error":"rojo"}`,
+    `{"issue":"302","title":"tooling","pipeline":"mefisto-tooling","started":"20261203-090000","finished":"2026-12-03T09:10:00","state":"completed","agents":{"writer":${agentRun(100, 2, 0.1)},"reviewer":${agentRun(100, 2, 0.1)}},"pr":"http://x/302"}`,
+    '',
+  ].join('\n')
+
+  test('agrega solo las corridas mefisto-tdd, con un resumen por cada uno de sus tres agentes', () => {
+    const agg = computeMetricsReport(TDD, '', 'tdd')
+    assert.equal(path(agg, 'meta', 'total'), 2)
+    assert.equal(path(agg, 'meta', 'instrumented'), 2)
+    assert.deepEqual(
+      ['test-writer', 'implementer', 'reviewer'].map((agent) => path(agg, 'wallclock', agent, 'n')),
+      [2, 1, 1],
+    )
+    assert.equal(path(agg, 'wallclock', 'writer'), null)
+    const perRunWall = iterate(path(agg, 'wallclock', 'per_run')).map((row) => [get(row, 'issue'), get(row, 'wall_s')])
+    assert.deepEqual(perRunWall, [
+      ['300', 1000],
+      ['301', 100],
+    ])
+  })
+
+  test('por defecto sigue siendo el reporte de tooling', () => {
+    assert.equal(path(computeMetricsReport(TDD, ''), 'meta', 'total'), 1)
+  })
+
+  test('la salida nombra el pipeline y compara sus tres agentes', () => {
+    clearHistory()
+    writeHistory(TDD)
+    const { code, stdout } = report(['--pipeline', 'tdd'])
+    assert.equal(code, 0)
+    assert.match(stdout, /^Corridas mefisto-tdd en la ventana: 2 \(instrumentadas: 2, sin instrumentar: 0\)$/m)
+    assert.match(stdout, /^Test writer vs Implementer vs Reviewer:$/m)
+    assert.match(stdout, /^ +Test writer +Implementer +Reviewer$/m)
+    assert.match(stdout, /^Corridas \(n\) +2 +1 +1$/m)
+    assert.equal(report(['--pipeline=tooling']).stdout, report([]).stdout)
+  })
+
+  test('--pipeline con un valor desconocido o sin valor falla', () => {
+    clearHistory()
+    for (const [argv, message] of [
+      [['--pipeline', 'infra'], "ERROR: --pipeline espera tooling o tdd (recibido: 'infra')"],
+      [['--pipeline'], 'ERROR: --pipeline requiere un valor: tooling o tdd'],
+    ] as const) {
+      const { code, stderr } = report([...argv])
+      assert.equal(code, 1)
+      assert.equal(stderr, message)
+    }
+  })
 })
