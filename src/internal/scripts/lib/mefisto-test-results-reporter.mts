@@ -95,7 +95,9 @@ export function createCollector(root: string): { push(event: TestEvent): TestCas
       const failsByItself =
         event.type === 'test:fail' && result.outcome === 'fail' && (event.data.details.error as FailureDetail | undefined)?.failureType !== 'subtestsFailed'
       if (!summarizes || failsByItself) {
-        queue.push({ testCase: { file, name, ...(summarizes ? { ...result, failure: 'error' } : result) }, level: nesting })
+        // Node nombra el fallo de carga con la ruta que recibio, con `\` en Windows: se nombra con la del repo.
+        const caseName = result.failure === 'load' ? file : name
+        queue.push({ testCase: { file, name: caseName, ...(summarizes ? { ...result, failure: 'error' } : result) }, level: nesting })
       }
 
       if (nesting !== 0) return []
