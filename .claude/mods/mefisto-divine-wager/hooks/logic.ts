@@ -358,6 +358,33 @@ export const sequentialOf = (issue: number) => `/mefisto-sequential ${issue}`
 /** Un solo issue sin merge automatico: /mefisto-tooling deja el PR abierto para revisarlo. */
 export const toolingOf = (issue: number) => `/mefisto-tooling ${issue}`
 
+/** Pipeline de cada listo por su label (`gh issue list --json number,title,labels`), como lo despacha el batch. */
+export function pipelinesOf(stdout: string): Record<number, InternalPipeline> {
+  let rows: { number: number; labels?: { name: string }[] }[]
+  try {
+    rows = JSON.parse(stdout)
+  } catch {
+    return {}
+  }
+  const out: Record<number, InternalPipeline> = {}
+  for (const row of rows) {
+    const names = (row.labels ?? []).map(l => l.name)
+    if (names.includes('tipo:feature') || names.includes('tipo:refactor')) out[row.number] = 'mefisto-tdd'
+    else if (names.includes('tipo:tooling')) out[row.number] = 'mefisto-tooling'
+  }
+  return out
+}
+
+export type LaunchPlan = { kind: 'ask'; options: { label: string; text: string }[] } | { kind: 'none'; message: string }
+
+/** Opciones para lanzar un listo: como `planIssue` del par publicado, por tipo; sin tipo lanzable no hay dialogo. */
+export function launchPlanOf(issue: number, pipeline: InternalPipeline | null): LaunchPlan {
+  if (pipeline === null) return { kind: 'none', message: `#${issue} no tiene tipo:tooling, tipo:feature ni tipo:refactor: refinalo con /mefisto-plan.` }
+  const onlyPr =
+    pipeline === 'mefisto-tdd' ? { label: 'Solo PR (implement)', text: `/mefisto-implement ${issue}` } : { label: 'Solo PR (tooling)', text: toolingOf(issue) }
+  return { kind: 'ask', options: [{ label: 'Con merge (sequential)', text: sequentialOf(issue) }, onlyPr] }
+}
+
 export function reasonOf(item: ReadyItem): string {
   return item.after.length > 0 ? `tras ${item.after.map(n => `#${n}`).join(' ')}` : ''
 }
@@ -423,8 +450,11 @@ type BatchStatusFile = {
   current?: string | null
   stop_requested?: boolean
   hold_seconds?: number
-  issues?: { issue: string; status: string; pr: string | null }[]
+  issues?: { issue: string; status: string; pr: string | null; pipeline?: string | null }[]
 }
+
+const internalPipelineOf = (value: unknown): InternalPipeline | null =>
+  value === 'mefisto-tooling' || value === 'mefisto-tdd' ? value : null
 
 /** El estado publicado del batch; un archivo de un batch anterior (arrancado antes de `sinceMs`) se ignora. */
 export function batchFromStatus(raw: string, prev: BatchRun, sinceMs: number): BatchRun {
@@ -438,7 +468,7 @@ export function batchFromStatus(raw: string, prev: BatchRun, sinceMs: number): B
   if (startedMs + 1000 < sinceMs) return prev
   const state = s.state === 'completed' || s.state === 'failed' || s.state === 'stopped' ? s.state : 'running'
   return {
-    issues: (s.issues ?? []).map(i => ({ issue: String(i.issue), status: i.status ?? '', pr: i.pr ?? null })),
+    issues: (s.issues ?? []).map(i => ({ issue: String(i.issue), status: i.status ?? '', pr: i.pr ?? null, pipeline: internalPipelineOf(i.pipeline) })),
     state,
     current: s.current ? String(s.current) : null,
     stopRequested: s.stop_requested === true || prev.stopRequested,
@@ -447,6 +477,19 @@ export function batchFromStatus(raw: string, prev: BatchRun, sinceMs: number): B
     finishedMs: state === 'running' ? null : (prev.finishedMs ?? Date.now()),
     stats: prev.stats ?? {},
   }
+}
+
+/** El pipeline que corre `issue` en el batch; un status sin el dato es de antes de MEF-ADR-0059: tooling. */
+export function batchIssuePipeline(batch: BatchRun, issue: string): InternalPipeline {
+  return batch.issues.find(i => i.issue === issue)?.pipeline ?? 'mefisto-tooling'
+}
+
+/** El eslabon a seguir cuando cambia el issue en curso o se conoce su pipeline; null si ya se sigue. */
+export function batchWatchTarget(batch: BatchRun, run: { issue: string; pipeline?: InternalPipeline } | null): { issue: string; pipeline: InternalPipeline } | null {
+  if (!batch.current) return null
+  const pipeline = batchIssuePipeline(batch, batch.current)
+  if (run?.issue === batch.current && (run.pipeline ?? 'mefisto-tooling') === pipeline) return null
+  return { issue: batch.current, pipeline }
 }
 
 export type IssueMark = 'done' | 'current' | 'failed' | 'deferred' | 'pending'
@@ -503,7 +546,7 @@ type StatsEntry = {
 }
 
 /**
- * Duracion y costo de las corridas de tooling de estos issues, desde el final del historial: la ultima de cada
+ * Duracion y costo de las corridas internas (tooling o TDD) de estos issues, desde el final del historial: la ultima de cada
  * issue arrancada en o despues de `sinceMs`. El costo suma el estimado de cada agente (null si ninguno lo da).
  */
 export function issueStatsFromHistory(tail: string, issues: string[], sinceMs: number): Record<string, IssueStats> {
@@ -516,7 +559,7 @@ export function issueStatsFromHistory(tail: string, issues: string[], sinceMs: n
       continue
     }
     const issue = String(h.issue ?? '')
-    if (h.pipeline !== 'mefisto-tooling' || !issues.includes(issue) || !h.started || !h.finished) continue
+    if (internalPipelineOf(h.pipeline) === null || !issues.includes(issue) || !h.started || !h.finished) continue
     const startedMs = stampToMs(h.started)
     const finishedMs = new Date(h.finished).getTime()
     if (startedMs + 1000 < sinceMs || Number.isNaN(finishedMs)) continue

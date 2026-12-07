@@ -22,9 +22,10 @@ export type BlockedItem = { number: number; title: string; by: number[] }
 
 export type ReadyList = { items: ReadyItem[]; blocked: BlockedItem[]; cycleCount: number; launch: string | null; error: string | null }
 
-export type BatchIssue = { issue: string; status: string; pr: string | null }
+/** `pipeline`: el pipeline interno que le asigno el batch por su label (MEF-ADR-0059), o null antes del despacho. */
+export type BatchIssue = { issue: string; status: string; pr: string | null; pipeline?: 'mefisto-tooling' | 'mefisto-tdd' | null }
 
-/** Duracion y costo estimado de la corrida de tooling de un issue, del pipeline-history.jsonl. */
+/** Duracion y costo estimado de la corrida interna (tooling o TDD) de un issue, del pipeline-history.jsonl. */
 export type IssueStats = { durationMs: number; costUsd: number | null; title: string | null }
 
 /** Un /mefisto-sequential en curso o terminado, leido de pipeline-status-mefisto-batch.json. */
