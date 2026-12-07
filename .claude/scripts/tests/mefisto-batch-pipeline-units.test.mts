@@ -22,6 +22,7 @@ import {
   holdSecondsInRange,
   newBatchTracker,
   renderBatchStatus,
+  setPipeline,
   setPr,
   setStatus,
 } from '../../../src/internal/scripts/lib/mefisto-batch-records.mts'
@@ -66,6 +67,23 @@ describe('registro del batch', () => {
     assert.equal(writes, 3, 'cada cambio reescribe el status')
   })
 
+  test('setPipeline anota el pipeline interno del issue y reescribe el status', () => {
+    let writes = 0
+    const tracker = newBatchTracker(() => writes++)
+    setStatus(tracker, '11', 'pendiente')
+    setPipeline(tracker, '11', 'mefisto-tdd')
+    setPipeline(tracker, '12', 'mefisto-tooling')
+    assert.deepEqual(
+      tracker.entries.map((entry) => [entry.issue, entry.pipeline]),
+      [
+        ['11', 'mefisto-tdd'],
+        ['12', 'mefisto-tooling'],
+      ],
+    )
+    assert.equal(getStatus(tracker, '12'), 'pendiente', 'un pipeline de un issue nuevo lo agrega pendiente')
+    assert.equal(writes, 3)
+  })
+
   test('sin senal no hay parada; deferFromIndex consume la senal y aplaza solo desde el indice', () => {
     const dir = caseDir('senal')
     const signal = join(dir, 'batch-stop')
@@ -82,7 +100,7 @@ describe('registro del batch', () => {
     assert.doesNotThrow(() => deferFromIndex(tracker, issues, 3, signal), 'aplazar cero issues sin senal no falla')
   })
 
-  test('el status es el JSON que armaba jq: issue y PR como texto, estado libre', () => {
+  test('el status es el JSON que armaba jq: issue y PR como texto, estado libre, y el pipeline del issue o null', () => {
     const rendered = renderBatchStatus({
       started: '20260101-000000',
       state: 'running',
@@ -91,8 +109,8 @@ describe('registro del batch', () => {
       holdSeconds: 90,
       log: '/tmp/mefisto-batch.log',
       entries: [
-        { issue: '11', status: 'completado (PR #1011 mergeado)', pr: '1011' },
-        { issue: '12', status: 'en curso', pr: '' },
+        { issue: '11', status: 'completado (PR #1011 mergeado)', pr: '1011', pipeline: 'mefisto-tdd' },
+        { issue: '12', status: 'en curso', pr: '', pipeline: '' },
       ],
     })
     assert.equal(
@@ -107,8 +125,8 @@ describe('registro del batch', () => {
           hold_seconds: 90,
           log: '/tmp/mefisto-batch.log',
           issues: [
-            { issue: '11', status: 'completado (PR #1011 mergeado)', pr: '1011' },
-            { issue: '12', status: 'en curso', pr: null },
+            { issue: '11', status: 'completado (PR #1011 mergeado)', pr: '1011', pipeline: 'mefisto-tdd' },
+            { issue: '12', status: 'en curso', pr: null, pipeline: null },
           ],
         },
         null,
@@ -142,6 +160,14 @@ describe('espera (hold) por eslabon', () => {
     assert.equal(holdSecondsInRange(file, 0, '900'), 300)
     assert.equal(holdSecondsInRange(file, 0), 420)
     assert.equal(holdSecondsInRange(file, 0, '777'), 0, 'un issue sin cabecera propia nunca hereda la del vecino')
+  })
+
+  test('la cabecera del pipeline TDD interno tambien atribuye sus ciclos a su issue', () => {
+    const file = join(caseDir('hold'), 'events.log')
+    const tdd = '=== SESSION MEFISTO-TDD 20260101-091000 issue:901 from-stage:1 ==='
+    writeFileSync(file, [session('900'), holdLine('12:00:00', '12:05:00'), tdd, holdLine('12:20:00', '12:22:00'), ''].join('\n'))
+    assert.equal(holdSecondsInRange(file, 0, '901'), 120)
+    assert.equal(holdSecondsInRange(file, 0, '900'), 300, 'el issue anterior no se queda con la espera del TDD')
   })
 
   test('un ciclo que cruza la medianoche suma un dia; sin archivo o sin salto final no cuenta', () => {

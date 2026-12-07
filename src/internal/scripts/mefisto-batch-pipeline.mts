@@ -46,6 +46,7 @@ import {
   holdSecondsInRange,
   newBatchTracker,
   renderBatchStatus,
+  setPipeline,
   setPr,
   setStatus,
 } from './lib/mefisto-batch-records.mts'
@@ -296,6 +297,7 @@ export async function mefistoBatchPipeline(deps: MefistoBatchDeps): Promise<numb
         stopIfAsked(issue)
         continue
       }
+      setPipeline(tracker, issue, route.pipeline)
       setStatus(tracker, issue, 'en curso')
 
       // Vive hasta que termine el eslabon entero; la siguiente vuelta lo reemplaza tras el sync.
