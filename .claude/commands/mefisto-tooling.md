@@ -1,7 +1,7 @@
 ---
 description: "Lanza el pipeline INTERNO de tooling para un issue del repo de Mefisto."
 model: "haiku"
-argument-hint: "<numero-de-issue> [--models 'agente=modelo[,agente=modelo...]'] [--variant <label>]"
+argument-hint: "<numero-de-issue> [--models 'agente=modelo[,agente=modelo...]'] [--timeouts 'agente=segundos[,agente=segundos...]'] [--variant <label>]"
 ---
 <!-- GENERADO por src/internal/scripts/generate-internal-adapters.mts desde src/internal/commands/mefisto-tooling.md. No editar a mano. -->
 
@@ -13,7 +13,7 @@ Lanza el pipeline INTERNO de tooling para un issue del repo de Mefisto. Comunica
 
 El numero de issue esta en: $ARGUMENTS
 
-Si `$ARGUMENTS` esta vacio, responde: `Uso: /mefisto-tooling <numero-de-issue> [--models 'agente=modelo[,agente=modelo...]'] [--variant <label>]`
+Si `$ARGUMENTS` esta vacio, responde: `Uso: /mefisto-tooling <numero-de-issue> [--models 'agente=modelo[,agente=modelo...]'] [--timeouts 'agente=segundos[,agente=segundos...]'] [--variant <label>]`
 
 `$ARGUMENTS` puede incluir opcionalmente el flag `--models 'agente=modelo[,agente=modelo...]'` (issue #709, experimentos A/B de desempeno del harness): asigna el modelo de un stage puntual del pipeline mefisto-tooling. La clave es el nombre de agente que recibe `runAgent` en `mefisto-tooling-pipeline.mts`: hoy `reviewer` (Stage 2) y `writer` -- que cubre **dos** stages, el Stage 1 y la etapa de merge, porque ambos invocan `run_agent` con ese mismo nombre. Un stage sin entrada en el mapa usa su default de siempre. Escribe el mapa **sin espacios** alrededor de las comas ni de los `=`: `$ARGUMENTS` se reenvia sin comillas en el paso 3, y un espacio lo partiria en dos argumentos. Ejemplo: `/mefisto-tooling 42 --models reviewer=<modelo>,writer=<modelo>` -- la forma del mapping local esta en `src/runtime/contract/models.example.json`; los ids concretos pertenecen al adaptador de cada runtime.
 
@@ -26,9 +26,9 @@ El valor de un stage puede ser `proveedor/modelo` (MEF-ADR-0058): corre ese mode
 /mefisto-tooling 42 --variant b --models writer=<modelo-b>
 ```
 
-El timeout de watchdog por stage (`--timeout` de `mefisto-run-agent.mts`) es configurable con la variable de entorno `MEFISTO_AGENT_TIMEOUT_SECONDS` (default 1800; entero > 0, issue #946), util para issues con stages legitimamente largos.
+El timeout de watchdog por stage (`--timeout` de `mefisto-run-agent.mts`) se resuelve por stage (MEF-ADR-0059 decision 6): `--timeouts 'agente=segundos[,...]'` (mismas claves que `--models`, sin espacios) > `<runtime>.timeouts.agents.<agent-id>` en `.mefisto/models.json` > la variable de entorno `MEFISTO_AGENT_TIMEOUT_SECONDS` (entero > 0, issue #946) > 1800. Sirve para stages legitimamente largos, p. ej. un writer en un modelo local lento: `/mefisto-tooling 42 --models writer=<proveedor>/<modelo> --timeouts writer=3600`.
 
-Extrae `ISSUE_NUM` como el primer token numerico de `$ARGUMENTS` y usalo en los pasos 1, 2 y 2.5 de abajo (esos `gh issue view`/`gh issue edit` no entienden `--models` ni `--variant`; sin ninguno de los dos, `ISSUE_NUM` es simplemente `$ARGUMENTS` completo). `$ARGUMENTS` completo, con `--models`/`--variant` incluidos si vinieron, se reenvia intacto a `mefisto-launch-pipeline.mts --tooling` en el paso 3.
+Extrae `ISSUE_NUM` como el primer token numerico de `$ARGUMENTS` y usalo en los pasos 1, 2 y 2.5 de abajo (esos `gh issue view`/`gh issue edit` no entienden `--models`, `--timeouts` ni `--variant`; sin ninguno, `ISSUE_NUM` es simplemente `$ARGUMENTS` completo). `$ARGUMENTS` completo, con `--models`/`--timeouts`/`--variant` incluidos si vinieron, se reenvia intacto a `mefisto-launch-pipeline.mts --tooling` en el paso 3.
 
 ## Proceso
 

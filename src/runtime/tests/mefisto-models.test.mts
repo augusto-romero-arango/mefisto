@@ -4,7 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 
-import { readModelsMapping, resolveFallbackModel, resolveModel, resolveProviderModel, validateModelsMapping } from '../lib/mefisto-models.mts'
+import {
+  readModelsMapping,
+  resolveFallbackModel,
+  resolveModel,
+  resolveProviderModel,
+  resolveTimeout,
+  validateModelsMapping,
+} from '../lib/mefisto-models.mts'
 import type { ModelRequest } from '../lib/mefisto-models.mts'
 import { adapterPath } from '../lib/mefisto-runtime.mts'
 import { LIB_DIR } from './runner-sandbox.mts'
@@ -337,5 +344,38 @@ describe('resolveFallbackModel', () => {
       await resolveFallbackModel({ runtime: 'alpha', agentId: 'writer', profile: 'fast', libDir: libs, env: {}, mappingFile: map }),
       { model: arn },
     )
+  })
+})
+
+describe('timeouts por agente (MEF-ADR-0059 decision 6)', () => {
+  test('timeouts.agents.<id> entero positivo es un mapping valido', () => {
+    assert.deepEqual(validateModelsMapping({ alpha: { timeouts: { agents: { 'mefisto-writer': 3600 } } } }), [])
+  })
+
+  const invalid: [string, unknown, string][] = [
+    ['timeouts no objeto', { alpha: { timeouts: 7 } }, 'alpha.timeouts: se esperaba un objeto'],
+    ['campo desconocido', { alpha: { timeouts: { stages: {} } } }, 'alpha.timeouts.stages: campo desconocido'],
+    ['agents no objeto', { alpha: { timeouts: { agents: [] } } }, 'alpha.timeouts.agents: se esperaba un objeto'],
+    ['cero', { alpha: { timeouts: { agents: { w: 0 } } } }, 'alpha.timeouts.agents.w: se esperaba un entero positivo de segundos'],
+    ['texto', { alpha: { timeouts: { agents: { w: '60' } } } }, 'alpha.timeouts.agents.w: se esperaba un entero positivo de segundos'],
+    ['decimal', { alpha: { timeouts: { agents: { w: 1.5 } } } }, 'alpha.timeouts.agents.w: se esperaba un entero positivo de segundos'],
+  ]
+  for (const [name, mapping, reason] of invalid) {
+    test(`${name}: ${reason}`, () => {
+      assert.deepEqual(validateModelsMapping(mapping as never), [reason])
+    })
+  }
+
+  test('resolveTimeout devuelve los segundos del agente, o null si el mapping no lo fija', () => {
+    const path = file('timeouts.json', '{"alpha":{"timeouts":{"agents":{"mefisto-writer":3600}}}}')
+    assert.deepEqual(resolveTimeout({ runtime: 'alpha', agentId: 'mefisto-writer', mappingFile: path }), { seconds: 3600 })
+    assert.deepEqual(resolveTimeout({ runtime: 'alpha', agentId: 'mefisto-reviewer', mappingFile: path }), { seconds: null })
+    assert.deepEqual(resolveTimeout({ runtime: 'beta', agentId: 'mefisto-writer', mappingFile: path }), { seconds: null })
+  })
+
+  test('sin mapping no hay timeout; con mapping roto, el error del mapping', () => {
+    assert.deepEqual(resolveTimeout({ runtime: 'alpha', agentId: 'x', mappingFile: '' }), { seconds: null })
+    const broken = file('timeouts-roto.json', '{')
+    assert.deepEqual(resolveTimeout({ runtime: 'alpha', agentId: 'x', mappingFile: broken }), { error: `${broken}: no es JSON valido` })
   })
 })

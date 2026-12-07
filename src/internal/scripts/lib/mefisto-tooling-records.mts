@@ -1,9 +1,9 @@
-// Lo que el pipeline interno de tooling deja escrito de una corrida: el status
-// (`pipeline-status-mefisto-tooling-*.json`), las entradas de `pipeline-history.jsonl` y la
-// lectura del issue. Los mods, los lanzadores y el batch leen esos archivos con este formato.
+// Lo que un pipeline interno deja escrito de una corrida: el status
+// (`pipeline-status-<pipeline>-*.json`), las entradas de `pipeline-history.jsonl` y la lectura
+// del issue. Los mods, los lanzadores y el batch leen esos archivos con este formato.
 
 import { jsonText } from '../../../../scripts/lib/pipeline/pipeline-status.mts'
-import { buildAgentsHistoryJson } from './mefisto-run-history.mts'
+import { buildStagesHistoryJson } from './mefisto-run-history.mts'
 
 /** Rutas cuyo cambio sin commitear cuenta como trabajo del writer. */
 export const WRITER_CHANGE_PATHS: readonly string[] = [
@@ -85,7 +85,10 @@ export interface AgentTrack {
   metrics: string
 }
 
-export interface StatusInput {
+/** Agentes de la corrida en orden de stage: `[clave, track]`. */
+export type AgentTracks = ReadonlyArray<readonly [string, AgentTrack]>
+
+interface StatusCommon {
   issue: string
   title: string
   variant: string
@@ -96,20 +99,33 @@ export interface StatusInput {
   updated: string
   worktree: string
   log: string
-  writer: AgentTrack
-  reviewer: AgentTrack
   pr: string
   /** Error ya pasado por `abortErrorText`, o vacio. */
   error: string
 }
 
-/** Texto del status de la corrida. */
-export function renderToolingStatus(input: StatusInput): string {
+export interface PipelineStatusInput extends StatusCommon {
+  /** `mefisto-tooling`, `mefisto-tdd`. */
+  pipeline: string
+  agents: AgentTracks
+}
+
+export interface StatusInput extends StatusCommon {
+  writer: AgentTrack
+  reviewer: AgentTrack
+}
+
+/** Texto del status de la corrida, con un agente por linea alineado por su clave. */
+export function renderPipelineStatus(input: PipelineStatusInput): string {
   const duration = (track: AgentTrack): string => (track.duration.length > 0 ? track.duration : 'null')
+  const width = Math.max(...input.agents.map(([name]) => jsonText(name).length + 1))
+  const agents = input.agents
+    .map(([name, track]) => `    ${`${jsonText(name)}:`.padEnd(width)} {"duration": ${duration(track)}, "result": ${jsonText(track.result)}}`)
+    .join(',\n')
   return `{
   "issue": ${jsonText(input.issue.length > 0 ? input.issue : 'null')},
   "title": ${jsonText(input.title)},
-  "pipeline": "mefisto-tooling",
+  "pipeline": ${jsonText(input.pipeline)},
   "variant": ${optionalJson(input.variant)},
   "runtime": ${optionalJson(input.runtime)},
   "started": ${jsonText(input.started)},
@@ -119,8 +135,7 @@ export function renderToolingStatus(input: StatusInput): string {
   "worktree": ${jsonText(input.worktree)},
   "log": ${jsonText(input.log)},
   "agents": {
-    "writer":   {"duration": ${duration(input.writer)}, "result": ${jsonText(input.writer.result)}},
-    "reviewer": {"duration": ${duration(input.reviewer)}, "result": ${jsonText(input.reviewer.result)}}
+${agents}
   },
   "pr": ${optionalJson(input.pr)},
   "last_error": ${optionalJson(input.error)}
@@ -128,7 +143,20 @@ export function renderToolingStatus(input: StatusInput): string {
 `
 }
 
-export interface HistoryInput {
+/** Status del pipeline de tooling: writer y reviewer. */
+export function renderToolingStatus(input: StatusInput): string {
+  const { writer, reviewer, ...rest } = input
+  return renderPipelineStatus({
+    ...rest,
+    pipeline: 'mefisto-tooling',
+    agents: [
+      ['writer', writer],
+      ['reviewer', reviewer],
+    ],
+  })
+}
+
+interface HistoryCommon {
   issue: string
   title: string
   variant: string
@@ -137,26 +165,56 @@ export interface HistoryInput {
   harnessSha: string
   started: string
   finished: string
+}
+
+export interface PipelineHistoryInput extends HistoryCommon {
+  pipeline: string
+  agents: AgentTracks
+}
+
+export interface HistoryInput extends HistoryCommon {
   writer: AgentTrack
   reviewer: AgentTrack
 }
 
-function historyHead(input: HistoryInput): string {
-  return `{"issue":${jsonText(input.issue)},"title":${jsonText(input.title)},"pipeline":"mefisto-tooling","variant":${optionalJson(input.variant)},"runtime":${optionalJson(input.runtime)},"harness_version":${optionalJson(input.harnessVersion)},"harness_sha":${optionalJson(input.harnessSha)},"started":${jsonText(input.started)},"finished":${jsonText(input.finished)}`
+function historyHead(input: PipelineHistoryInput): string {
+  return `{"issue":${jsonText(input.issue)},"title":${jsonText(input.title)},"pipeline":${jsonText(input.pipeline)},"variant":${optionalJson(input.variant)},"runtime":${optionalJson(input.runtime)},"harness_version":${optionalJson(input.harnessVersion)},"harness_sha":${optionalJson(input.harnessSha)},"started":${jsonText(input.started)},"finished":${jsonText(input.finished)}`
 }
 
-function agentsJson(input: HistoryInput): string {
-  return buildAgentsHistoryJson(input.writer, input.reviewer)
+function agentsJson(input: PipelineHistoryInput): string {
+  return buildStagesHistoryJson(input.agents)
 }
 
 /** Entrada de historial de una corrida completada, con su salto final. */
-export function completedHistoryLine(input: HistoryInput & { pr: string }): string {
+export function pipelineCompletedHistoryLine(input: PipelineHistoryInput & { pr: string }): string {
   return `${historyHead(input)},"state":"completed","agents":${agentsJson(input)},"pr":${optionalJson(input.pr)}}\n`
 }
 
 /** Entrada de historial de una corrida abortada en `stage`, con su salto final. */
-export function failedHistoryLine(input: HistoryInput & { stage: string; error: string }): string {
+export function pipelineFailedHistoryLine(input: PipelineHistoryInput & { stage: string; error: string }): string {
   return `${historyHead(input)},"state":"failed","stage":${jsonText(input.stage)},"agents":${agentsJson(input)},"error":${jsonText(input.error)}}\n`
+}
+
+function toolingHistory<T extends HistoryInput>(input: T): Omit<T, 'writer' | 'reviewer'> & PipelineHistoryInput {
+  const { writer, reviewer, ...rest } = input
+  return {
+    ...rest,
+    pipeline: 'mefisto-tooling',
+    agents: [
+      ['writer', writer],
+      ['reviewer', reviewer],
+    ],
+  }
+}
+
+/** Entrada completada del pipeline de tooling. */
+export function completedHistoryLine(input: HistoryInput & { pr: string }): string {
+  return pipelineCompletedHistoryLine(toolingHistory(input))
+}
+
+/** Entrada abortada del pipeline de tooling. */
+export function failedHistoryLine(input: HistoryInput & { stage: string; error: string }): string {
+  return pipelineFailedHistoryLine(toolingHistory(input))
 }
 
 export interface ToolingIssue {

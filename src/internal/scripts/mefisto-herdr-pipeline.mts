@@ -70,7 +70,7 @@ export interface MefistoHerdrDeps {
 
 export function usage(self: string): string {
   return [
-    `Uso: node ${self} --tooling <issue> [--from-stage N] [--models 'agente=modelo[,...]'] [--variant <label>]`,
+    `Uso: node ${self} --tooling <issue> [--from-stage N] [--models 'agente=modelo[,...]'] [--timeouts 'agente=segundos[,...]'] [--variant <label>]`,
     `     node ${self} --batch <issue1> <issue2> ...`,
     '',
     'Interfaz herdr de los pipelines internos: reutiliza (o crea) un pane',
@@ -144,9 +144,10 @@ export async function mefistoHerdrPipeline(deps: MefistoHerdrDeps): Promise<numb
       )
     }
 
-    // --from-stage, --models y --variant salen de cualquier posicion, como en el lanzador.
+    // --from-stage, --models, --timeouts y --variant salen de cualquier posicion, como en el lanzador.
     let fromStage = ''
     let models = ''
+    let timeouts = ''
     let variant = ''
     const remaining: string[] = []
     for (let i = 0; i < argv.length; i++) {
@@ -160,6 +161,9 @@ export async function mefistoHerdrPipeline(deps: MefistoHerdrDeps): Promise<numb
       } else if (arg === '--models') {
         if (!hasValue) abort('Falta el valor de --models')
         models = argv[++i] as string
+      } else if (arg === '--timeouts') {
+        if (!hasValue) abort('Falta el valor de --timeouts')
+        timeouts = argv[++i] as string
       } else if (arg === '--variant') {
         if (!hasValue) abort('Falta el valor de --variant')
         variant = argv[++i] as string
@@ -239,7 +243,7 @@ export async function mefistoHerdrPipeline(deps: MefistoHerdrDeps): Promise<numb
       requireHerdrContext()
       const issue = rest[0]
       if (issue === undefined) {
-        abort("Falta el numero de issue. Uso: --tooling <issue> [--from-stage N] [--models 'agente=modelo[,...]'] [--variant <label>]")
+        abort("Falta el numero de issue. Uso: --tooling <issue> [--from-stage N] [--models 'agente=modelo[,...]'] [--timeouts 'agente=segundos[,...]'] [--variant <label>]")
       }
       const title = variant !== '' ? `mefisto-tooling #${issue} (${variant})` : `mefisto-tooling #${issue}`
       await dispatchToPane(title, issue as string, [
@@ -247,6 +251,7 @@ export async function mefistoHerdrPipeline(deps: MefistoHerdrDeps): Promise<numb
         issue as string,
         ...words(fromStage),
         ...(models !== '' ? ['--models', models] : []),
+        ...(timeouts !== '' ? ['--timeouts', timeouts] : []),
         ...(variant !== '' ? ['--variant', variant] : []),
       ])
     } else if (mode === '--batch') {
@@ -256,6 +261,9 @@ export async function mefistoHerdrPipeline(deps: MefistoHerdrDeps): Promise<numb
       }
       if (models !== '') {
         abort("--models no es valido con --batch (seria ambiguo sobre varios issues). Usa --tooling <issue> --models 'agente=modelo' para un unico issue.")
+      }
+      if (timeouts !== '') {
+        abort("--timeouts no es valido con --batch (seria ambiguo sobre varios issues). Usa --tooling <issue> --timeouts 'agente=segundos' para un unico issue.")
       }
       if (variant !== '') {
         abort('--variant no es valido con --batch (seria ambiguo sobre varios issues). Usa --tooling <issue> --variant <label> para un unico issue.')

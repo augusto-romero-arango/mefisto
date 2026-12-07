@@ -196,7 +196,7 @@ describe('uso, ayuda y argumentos rechazados', () => {
   test('sin argumentos imprime el uso y sale con 1; --help y -h, con 0', async () => {
     const empty = await launcher([])
     assert.equal(empty.code, 1)
-    assert.ok(empty.out.startsWith(`Uso: node ${self()} --tooling <issue> [--from-stage N] [--models 'agente=modelo[,...]'] [--variant <label>]\n     node ${self()} --batch <issue1> <issue2> ...\n`))
+    assert.ok(empty.out.startsWith(`Uso: node ${self()} --tooling <issue> [--from-stage N] [--models 'agente=modelo[,...]'] [--timeouts 'agente=segundos[,...]'] [--variant <label>]\n     node ${self()} --batch <issue1> <issue2> ...\n`))
     assert.ok(empty.out.endsWith('                  invalido aborta ANTES de crear el worktree.\n'))
     for (const flag of ['--help', '-h']) {
       const run = await launcher([flag], { env: { MEFISTO_UI: 'sesion' } })
@@ -309,6 +309,15 @@ describe('--tooling desacoplado', () => {
       '--variant',
       'b',
     ])
+  })
+
+  test('--timeouts llega intacto, tras --models y antes de --variant (MEF-ADR-0059)', async () => {
+    assert.deepEqual(
+      launched(await launcher(['--tooling', '--timeouts', 'writer=3600', '711', '--variant', 'b', '--models', 'reviewer=opus'])).argv,
+      ['711', '--models', 'reviewer=opus', '--timeouts', 'writer=3600', '--variant', 'b'],
+    )
+    assertAborts(await launcher(['--tooling', '711', '--timeouts']), 'Falta el valor de --timeouts')
+    assertAborts(await launcher(['--batch', '709', '710', '--timeouts', 'writer=60']), '--timeouts no es valido con --batch')
   })
 
   test('un flag sin valor, un --from-stage no numerico o la falta de issue abortan', async () => {
