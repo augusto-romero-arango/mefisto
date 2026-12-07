@@ -9,7 +9,7 @@ Lanza el pipeline INTERNO secuencial para varios issues del repo de Mefisto. Com
 
 **Alcance**: este skill solo opera dentro del repo del propio plugin Mefisto. Modifica archivos del harness (skills, agentes, scripts, hooks, ADRs, metadata del plugin). NO toca codigo de aplicacion ni archivos del consumidor.
 
-En Mefisto solo existe el pipeline de tooling, asi que **no se expone** `--pipeline tdd|tooling`.
+El batch elige el pipeline de cada issue por su label (MEF-ADR-0059): `tipo:tooling` corre `mefisto-tooling` (solo cambios no ejecutables) y `tipo:feature`/`tipo:refactor` corre `mefisto-tdd`. Por eso **no se expone** `--pipeline tdd|tooling`; un issue sin ninguno de esos labels falla en el batch sin lanzar nada.
 
 El timeout de watchdog por stage es configurable con la variable de entorno `MEFISTO_AGENT_TIMEOUT_SECONDS` (default 1800; entero > 0, issue #946), heredada por cada eslabon del batch.
 
@@ -55,7 +55,11 @@ Reglas de exclusion/abortar:
   que un humano puede decidir ignorar a sabiendas), aqui el batch arranca **headless**,
   sin nadie supervisando la ejecucion, asi que una confirmacion `s/n` en el momento de invocar
   el skill no cubre el riesgo: el default es excluir siempre.
-- Si el issue **no tiene** el label `tipo:tooling`: advierte y pregunta `s/n`. Si la respuesta es `n` (o no hay confirmacion), excluyelo de la lista.
+- Si el issue **no tiene** ninguno de los labels `tipo:tooling`, `tipo:feature` o `tipo:refactor`:
+  informalo y **excluyelo automaticamente**: el batch no sabria que pipeline lanzar y lo daria
+  por fallido (MEF-ADR-0059). Sugiere refinarlo con `/mefisto-plan` para asignarle el tipo.
+- Para un issue `tipo:feature` o `tipo:refactor`, valida ademas la DoR TDD de MEF-ADR-0059
+  igual que `/mefisto-implement`; si no la cumple, informalo y excluyelo.
 
 ### 1.5. Validar dependencias del batch (con resolucion intra-batch)
 
@@ -251,5 +255,5 @@ independientes siguen. El resumen colorea `saltado` en amarillo y cierra con
 
 - **No esperes a que termine.** El script corre en background (desacoplado o en un pane herdr). Devuelve el control inmediatamente.
 - **No implementes nada tu mismo.** Solo valida y delega al lanzador.
-- En Mefisto siempre se usa el pipeline de tooling. No expongas `--pipeline tdd|tooling` ni aceptes ese flag.
+- El pipeline de cada issue lo decide su label en el batch (MEF-ADR-0059). No expongas `--pipeline tdd|tooling` ni aceptes ese flag.
 - **Si el cwd no es Mefisto, aborta**. Los skills publicados (`/sequential`) son para el consumidor.

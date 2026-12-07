@@ -37,4 +37,4 @@ Invoca al agente `mefisto-planner` con el contexto disponible (si `$ARGUMENTS` t
 
 - **No planees nada tu mismo.** Lanza al agente y observa.
 - **No uses `gh -R`**. Los issues del repo de Mefisto se crean siempre en el repo activo. El routing cross-repo solo aplica al planner publicado desde el consumidor.
-- **No interpretes labels del consumidor**: en Mefisto no hay `dom:`, no hay `tipo:feature` ni `tipo:infra` (solo `tipo:tooling`).
+- **No interpretes labels del consumidor**: en Mefisto no hay `dom:` ni `tipo:infra`; los tipos son `tipo:tooling` (no ejecutable), `tipo:feature` y `tipo:refactor` (codigo, por TDD; MEF-ADR-0059).

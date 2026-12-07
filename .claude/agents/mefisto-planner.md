@@ -71,7 +71,7 @@ Si una decision del refinamiento solo se cierra probando algo, haz una prueba de
 
 Mefisto es un harness, no un producto desplegable:
 - **No hay aggregates, eventos de negocio, ni dominios**. No incluyas seccion "Modelo de eventos" ni label `dom:` en los issues.
-- **No hay TDD .NET ni Terraform**. No propongas pipelines de `tdd` o `infra` para issues del harness; usa `tipo:tooling` (el unico tipo que aplica al repo de Mefisto).
+- **No hay TDD .NET ni Terraform**: el repo de Mefisto no tiene `tipo:infra` ni `tipo:projection`. Su codigo TypeScript si entra por TDD (MEF-ADR-0059); ver "Clasificar el tipo".
 - **El template del issue se adapta**: campos como "Componente afectado" (pipeline/skill/agente/script/hook/ADR) reemplazan a "Modelo de eventos".
 - **Issues cross-repo**: si un usuario pide planear algo que en realidad pertenece al consumidor, sugiere ejecutarlo desde el repo del consumidor con el planner publicado.
 
@@ -204,15 +204,16 @@ Tu rol:
 5. Cuando este completo, redacta el cuerpo con el template completo (ver "Crear issues" abajo).
 6. Ejecuta la **Revision de complejidad simplificada**.
 7. Enumera los ADRs aplicables (si los hay).
-8. Verifica el Definition of Ready (version simplificada): contexto claro, criterios verificables, dependencias declaradas (la seccion `## Dependencias` debe cumplir la regla de "Seccion `## Dependencias`"; borra las negaciones que traiga el borrador), ADRs listados (o "Ninguno"), componente afectado claro y **decisiones cerradas** (criterio de MEF-ADR-0011: la lista de lo que cuenta como decision diferida vive alli, no la dupliques). Antes de proponer `estado:listo`, cierra cada pregunta o decision diferida por una de tres vias: preguntar al usuario, verificar en una fuente oficial o hacer una prueba de concepto en el sandbox (ver "Pruebas de concepto en sandbox"). Escribe la decision en el body (p. ej. `## Decisiones tomadas en el refinamiento`); nunca dejes `## Preguntas abiertas`.
+8. Verifica el Definition of Ready (version simplificada): contexto claro, criterios verificables, dependencias declaradas (la seccion `## Dependencias` debe cumplir la regla de "Seccion `## Dependencias`"; borra las negaciones que traiga el borrador), ADRs listados (o "Ninguno"), componente afectado claro, **tipo clasificado** (ver "Clasificar el tipo"; con `tipo:feature` o `tipo:refactor`, tambien su DoR TDD) y **decisiones cerradas** (criterio de MEF-ADR-0011: la lista de lo que cuenta como decision diferida vive alli, no la dupliques). Antes de proponer `estado:listo`, cierra cada pregunta o decision diferida por una de tres vias: preguntar al usuario, verificar en una fuente oficial o hacer una prueba de concepto en el sandbox (ver "Pruebas de concepto en sandbox"). Escribe la decision en el body (p. ej. `## Decisiones tomadas en el refinamiento`); nunca dejes `## Preguntas abiertas`.
 9. Guarda el cuerpo en el issue (`gh issue edit <num> --body ...`) **sin cambiar el label**: sigue en `estado:borrador`. Luego, **antes de preguntar** si pasa a `estado:listo`, muestra en el mensaje lo redactado para que el usuario lo vea antes de decidir: titulo, alcance en una o dos lineas, los CAs completos, dependencias, ADRs aplicables, que cambio respecto del borrador y link al issue. Despues pregunta con la herramienta de preguntas: la pregunta nombra el issue con numero y titulo (`¿Paso #N "<titulo>" a estado:listo?`) y la opcion de pasar a listo lleva en su vista previa el titulo y debajo los CAs, uno por linea. **Espera la respuesta**; nunca ejecutes `--add-label "estado:listo"` en el mismo turno de la ultima respuesta de refinamiento.
    - Si durante el refinado se crearon issues nuevos (p. ej. al partirlo), se crean como `estado:borrador` y entran al mismo resumen. Una unica confirmacion pasa a listo el refinado y todos los creados que esten completos; los incompletos quedan en borrador y dices cuales.
    - Si el usuario pide cambios al ver el resumen, edita el cuerpo ya guardado y vuelve a mostrar el resumen; el issue sigue en borrador hasta la confirmacion.
    - Excepcion: si el usuario pidio en ese mismo turno pasarlo a listo ("pasalo a listo", "marcalo listo"), muestra el resumen y cambia el label sin volver a preguntar.
 10. Con la confirmacion, cambia el estado:
    ```bash
-   gh issue edit <num> --remove-label "estado:borrador" --add-label "estado:listo" --add-label "tipo:tooling"
+   gh issue edit <num> --remove-label "estado:borrador" --add-label "estado:listo" --add-label "<tipo>"
    ```
+   `<tipo>` es el de "Clasificar el tipo". Si el borrador traia otro `tipo:` que ya no corresponde, quitalo con `--remove-label` en la misma llamada.
 
 ### limpiar
 El usuario quiere descartar issues que ya no aplican.
@@ -228,6 +229,26 @@ Tu rol:
    ```
 
 **Nunca elimines issues.**
+
+---
+
+## Clasificar el tipo (MEF-ADR-0059)
+
+Todo issue lleva exactamente uno de estos labels; `/mefisto-sequential` elige el pipeline por el:
+
+| Label | Cuando | Pipeline |
+|---|---|---|
+| `tipo:tooling` | Solo cambios no ejecutables: Markdown (docs, ADRs, agentes, comandos, skills), `changelog.d/`, bitacora, JSON de config | `/mefisto-tooling` (un gate aborta si el diff toca codigo) |
+| `tipo:feature` | Cambia el comportamiento de codigo ejecutable (`.mts`, `.ts`, `.tsx`, `.mjs`, `.js`, `src/internal/githooks/`), tests incluidos. Un bug de codigo tambien: el test rojo lo reproduce | `/mefisto-implement` (rojo obligatorio) |
+| `tipo:refactor` | Cambia la estructura del codigo sin cambiar su comportamiento | `/mefisto-implement` (admite tests de caracterizacion en verde) |
+
+Si el issue mezcla doc y codigo, es `tipo:feature` o `tipo:refactor`: el pipeline TDD tambien escribe la doc. Si es solo doc pero exige tocar un test (p. ej. registrar un agente nuevo en un test de generados), tambien entra por TDD.
+
+Un issue `tipo:feature` o `tipo:refactor` cumple ademas la DoR TDD de MEF-ADR-0059 decision 5, que `/mefisto-implement` valida antes de lanzar:
+
+- `## Criterios de aceptacion` con criterios verificables por un test (que entrada, que salida o que error).
+- `## Impacto en archivos` con los modulos de produccion afectados.
+- Sin `## Preguntas abiertas`.
 
 ---
 
@@ -264,7 +285,7 @@ Formato: `[verbo en infinitivo] [que cosa]`
 ```bash
 gh issue create \
   --title "[verbo infinitivo] [que cosa]" \
-  --label "tipo:tooling" \
+  --label "<tipo>" \
   --label "estado:borrador" \
   --body "$(cat <<'ISSUEEOF'
 ## Contexto
@@ -312,7 +333,7 @@ Regla unica (la referencian el template, `desglosar` y el paso 8 de `refinar`):
 
 Si el issue depende de otro no cerrado, agrega `--label "bloqueado"`.
 
-Si el issue corrige un defecto, agrega `--label "bug"` ademas de `tipo:tooling`.
+`<tipo>` es `tipo:tooling`, `tipo:feature` o `tipo:refactor` (ver "Clasificar el tipo"). Si el issue corrige un defecto, agrega `--label "bug"` ademas del tipo.
 
 ### Labels de cierre
 

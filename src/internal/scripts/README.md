@@ -40,8 +40,10 @@ La suite completa es `tsc` mas `node --test` con los globs de los `*.test.mts`
 workflow `typescript.yml`; con la nightly roja, su job `notify` abre o comenta el
 issue `nightly-rojo` con el cuerpo de `mefisto-nightly-report.mts`, que lee el
 `results.tsv` que deja el reporter `lib/mefisto-nightly-reporter.mts` en cada job.
-No es gate de ningun stage interno: los prompts de `mefisto-tooling-pipeline.mts`
-cierran con `scripts/tests/guards.test.mts` mas los tests del diff.
+En el pipeline TDD interno es gate: corre una vez tras el sync con main, antes del
+PR (seccion siguiente). El pipeline de tooling no la corre: solo acepta cambios no
+ejecutables (gate docs-only tras cada stage) y sus prompts cierran con
+`scripts/tests/guards.test.mts` mas los tests del diff.
 
 ## Pipeline TDD interno (MEF-ADR-0059)
 

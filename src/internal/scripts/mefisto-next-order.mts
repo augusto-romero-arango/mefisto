@@ -9,9 +9,9 @@
 //                 after[], title), blocked[] (number, by, reason y pr si reason es 'pr'),
 //                 inPr[] (number, title, pr), cycles[][] y launch.
 //
-// Lo que no comparte con el publicado: aqui todo es 'tipo:tooling' y no existe un comando
-// paralelo, asi que la salida no lleva tipo, infra ni lote paralelo y la linea de lanzamiento es
-// siempre '/mefisto-sequential'; un PR delata su issue por la rama 'worktree-mefisto-issue-<n>-'.
+// Lo que no comparte con el publicado: no hay infra ni comando paralelo, y el batch elige el
+// pipeline de cada issue por su label (MEF-ADR-0059), asi que la salida no lleva tipo ni lote
+// paralelo y la linea de lanzamiento es siempre '/mefisto-sequential'; un PR delata su issue por la rama 'worktree-mefisto-issue-<n>-'.
 //
 // Exit: 0 con al menos un issue en el orden, 1 si quedo vacio, 2 si falla 'gh issue list' o hay
 // un argumento desconocido.

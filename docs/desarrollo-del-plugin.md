@@ -36,7 +36,9 @@ Si vas a evolucionar Mefisto (este repo), **no instales el plugin sobre sí mism
 
 Skills internos disponibles (todos con prefijo `mefisto-`):
 
-- `/mefisto-tooling <issue>` — pipeline writer+reviewer para mejorar el plugin.
+- `/mefisto-tooling <issue>` — pipeline writer+reviewer para cambios no ejecutables (`tipo:tooling`: docs, ADRs, agentes, comandos, config). Un gate aborta el stage cuyo diff toque código.
+- `/mefisto-implement <issue>` — pipeline TDD (test-writer → implementer → reviewer) para el código del plugin (`tipo:feature` o `tipo:refactor`, MEF-ADR-0059).
+- `/mefisto-sequential <issues…>` — cadena de issues con merge automático; elige el pipeline de cada uno por su label de tipo.
 - `/mefisto-plan` — planear, refinar, desglosar issues del repo de Mefisto.
 - `/mefisto-bug <síntoma>` — diagnosticar problemas del propio plugin.
 - `/mefisto-fix-review <pr>` — resolver comentarios de un PR del repo.
@@ -44,7 +46,7 @@ Skills internos disponibles (todos con prefijo `mefisto-`):
 
 Cada skill interno verifica al inicio que estás en el repo de Mefisto (presencia de `.claude-plugin/plugin.json`) y aborta si no.
 
-Cuando descubras desde un consumidor un problema atribuible al plugin, el tooling-investigator publicado puede **crear un draft cross-repo** en este repo (con `gh issue create -R augusto-romero-arango/mefisto --label "estado:borrador" …`). Luego, dentro del repo de Mefisto, refinas el draft con `/mefisto-plan` y lo implementas con `/mefisto-tooling`.
+Cuando descubras desde un consumidor un problema atribuible al plugin, el tooling-investigator publicado puede **crear un draft cross-repo** en este repo (con `gh issue create -R augusto-romero-arango/mefisto --label "estado:borrador" …`). Luego, dentro del repo de Mefisto, refinas el draft con `/mefisto-plan` y lo implementas con `/mefisto-implement` si toca código o con `/mefisto-tooling` si no.
 
 ## Scripts en TypeScript
 
