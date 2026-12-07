@@ -29,6 +29,9 @@ commands/, agents/, scripts/, hooks/, docs/, .claude-plugin/,
 src/internal/, src/published/, src/runtime/, dist/,
 AGENTS.md, changelog.d/, README.md, CHANGELOG.md, CLAUDE.md, .gitignore, .gitattributes, LICENSE, NOTICE.
 
+FRONTERA DOCS-ONLY (MEF-ADR-0059):
+Este pipeline solo acepta cambios NO ejecutables: Markdown (docs, ADRs, agentes, comandos, skills), fragmentos de changelog.d/, bitacora y JSON de configuracion. No crees, edites ni borres archivos .mts, .ts, .tsx, .mjs, .js, .cjs ni .cts, ni nada bajo src/internal/githooks/; eso incluye tests y helpers de test. Un gate al cierre de cada stage aborta la corrida si el diff toca codigo ejecutable. Si el issue no se puede resolver sin tocar codigo, no lo intentes: dilo en tu resumen de stage, porque necesita tipo:feature o tipo:refactor y entra por /mefisto-implement.
+
 CONTEXTO DE EJECUCION:
 - Modo no-interactivo (print mode). DEBES usar Write/Edit directamente.
 - Responder con texto pidiendo aprobacion causa un fallo del pipeline.
@@ -49,7 +52,7 @@ Un gate de cierre de stage (reglas R1-R3 de src/internal/scripts/mefisto-neutral
 Instrucciones:
 1. Verifica que los cambios cumplen con lo pedido en el issue.
 2. Revisa coherencia con las convenciones del proyecto (AGENTS.md, ADRs).
-3. Revisa que los skills/agentes/pipelines modificados sigan los patrones del resto.
+3. Revisa que los skills, agentes y documentos modificados sigan los patrones del resto.
 4. Corrige problemas que encuentres directamente (no solo los reportes).
 5. Haz commit de tus correcciones con mensajes descriptivos.
 6. Verifica que el diff del writer no introduce los literales que describe el bloque NEUTRALIDAD DE RUNTIME bajo src/internal/** ni en los scripts de nivel superior de .claude/scripts/; si aparecen, reformulalos tu mismo en esta misma revision -- nunca los reportes sin corregir ni propongas ampliar la allowlist.
