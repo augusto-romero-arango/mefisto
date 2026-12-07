@@ -355,6 +355,9 @@ export function titlesOf(stdout: string): Record<number, string> {
 /** Todo se lanza por /mefisto-sequential, aunque sea un solo issue: la cadena mergea y sincroniza main. */
 export const sequentialOf = (issue: number) => `/mefisto-sequential ${issue}`
 
+/** Cabecera del panel de una corrida: `mefisto-tdd #42`. */
+export const runHeader = (run: Pick<PipelineRun, 'issue' | 'pipeline'>) => `${run.pipeline ?? 'mefisto-tooling'} #${run.issue}`
+
 /** Un solo issue sin merge automatico: /mefisto-tooling deja el PR abierto para revisarlo. */
 export const toolingOf = (issue: number) => `/mefisto-tooling ${issue}`
 

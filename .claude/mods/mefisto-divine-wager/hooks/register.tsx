@@ -61,6 +61,7 @@ import {
   readyRows,
   launchPlanOf,
   pipelinesOf,
+  runHeader,
   titlesOf,
   waitingFace,
   parseEvent,
@@ -1460,7 +1461,7 @@ export const register: Register = on => {
     if (!run) {
       return (
         <Box flexDirection="column">
-          <Text dimColor>Sin corrida. Lanza /mefisto-tooling &lt;issue&gt; o /mefisto-divine-wager &lt;issue&gt;.</Text>
+          <Text dimColor>Sin corrida. Lanza /mefisto-tooling &lt;issue&gt;, /mefisto-implement &lt;issue&gt; o /mefisto-divine-wager &lt;issue&gt;.</Text>
         </Box>
       )
     }
@@ -1474,7 +1475,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" width={width}>
         <Box justifyContent="space-between">
-          <Text bold color="claude">mefisto-tooling #{run.issue}</Text>
+          <Text bold color="claude">{runHeader(run)}</Text>
           <Text dimColor>{elapsed(end - run.startedMs)}</Text>
         </Box>
         {run.title !== '' && <Text wrap="truncate-end">{run.title}</Text>}
