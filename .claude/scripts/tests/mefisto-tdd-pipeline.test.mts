@@ -149,7 +149,14 @@ function pushedFile(repo: Mefisto, path: string): string {
   return capture('git', ['--git-dir', repo.bare, 'show', `${branch}:${path}`]).stdout
 }
 
-const corrections = (fake: FakeGh): string[] => prBody(fake).split('\n').filter((line) => /^\| [A-Z]/.test(line) && !line.startsWith('| Gate'))
+/** Filas de la tabla de turnos correctivos del PR. */
+function corrections(fake: FakeGh): string[] {
+  const lines = prBody(fake).split('\n')
+  const at = lines.indexOf('### Turnos correctivos')
+  if (at === -1) return []
+  const rows = lines.slice(at + 4)
+  return rows.slice(0, rows.findIndex((line) => !line.startsWith('|')))
+}
 
 describe('camino feliz: rojo, verde, refactor y suite completa', () => {
   let repo: Mefisto

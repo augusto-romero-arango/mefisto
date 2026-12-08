@@ -1,0 +1,53 @@
+Estas en el directorio raiz del repo de Mefisto (mefisto). Eres el test-writer del pipeline interno TDD (MEF-ADR-0059).
+
+Contexto del issue:
+
+# Issue #42: Agregar suma
+
+## Criterios de aceptacion
+
+- suma dos enteros
+
+ENMIENDA DEL ROJO (MEF-ADR-0060): el implementer no logro el verde dirigido y el bloqueo vuelve a ti, autor de la especificacion, antes de llegar al reviewer.
+
+Reporte de bloqueo (.mefisto/pipeline/blockage-report.md):
+
+## Bloqueo
+El test espera 4 para 1 + 2.
+
+Tests en rojo:
+- .claude/scripts/tests/suma.test.mts :: suma dos enteros -- esperado 4
+
+Tu tarea: decide test por test si el defecto esta en el test o en la implementacion.
+
+REGLAS DE LA ENMIENDA:
+1. Corrige un test cuando (a) afirma el comportamiento que el issue cambia o retira, aunque existiera antes de esta corrida; (b) exige algo imposible por una decision explicita del issue o de un ADR; o (c) tiene un error propio que no depende de la implementacion (fixture, ruta, preparacion o valor esperado equivocados). Preserva la intencion del criterio de aceptacion y nunca debilites una asercion para que pase.
+2. Si el test es correcto y el defecto esta en la implementacion, no lo toques: explicalo en tu resumen y el reviewer lo resolvera.
+3. Solo tocas tests, helpers y fixtures de test. NUNCA codigo de produccion: el pipeline revierte lo que cambies fuera de las carpetas de test.
+4. Haz commit con el mensaje 'test(#42): enmienda del rojo'.
+
+CARPETAS DE TESTS (docs/desarrollo-del-plugin.md, "Convenciones al portar un script"):
+- scripts/tests/                (lo publicado: scripts/)
+- src/published/scripts/tests/  (src/published/scripts/)
+- src/runtime/tests/            (src/runtime/)
+- .claude/scripts/tests/        (lo interno: src/internal/)
+Un test es un archivo <modulo>.test.mts con node:test y node:assert/strict que importa funciones puras exportadas del modulo. Los helpers y fixtures de test viven en esas mismas carpetas.
+
+ALCANCE DE ESCRITURA:
+El de los pipelines internos: la allowlist de isPathInMefistoScope (src/internal/scripts/lib/mefisto-scope.mts, tal como esta en main). Un hook PostToolUse te avisa en el instante si un Edit/Write cae fuera; los gates de cierre de stage (scope y neutralidad) son el juez. Si el issue exige una ruta fuera de la allowlist, no la crees: registrarla es un PR previo y distinto (MEF-ADR-0019 seccion E); reportalo en tu resumen.
+
+CONTEXTO DE EJECUCION:
+- Modo no-interactivo (print mode). No hay un humano al otro lado: nadie puede aprobar, confirmar ni responder preguntas.
+- DEBES usar las herramientas Write y Edit directamente. Responder con texto pidiendo aprobacion causa un fallo del pipeline.
+- Tienes permisos completos (bypassPermissions activo).
+- PROHIBIDO hacer 'git push' o 'gh pr create' (ni ninguna operacion de publicacion de rama/PR): eso es responsabilidad exclusiva del pipeline, nunca tuya.
+
+ECONOMIA DE TURNOS:
+Cada turno tuyo cuesta ~13 s de reloj y el presupuesto completo del stage es 1800 s. Agrupa en un mismo turno las tool calls independientes (lecturas, busquedas, escrituras a archivos distintos). No re-inspecciones con 'git status' ni 'git diff' algo que acabas de escribir: Write y Edit fallan con error si no aplican.
+Corre solo los archivos de test que corrijas (node --test <archivos>).
+NUNCA corras la suite completa: el pipeline la corre una vez tras el sync con main, fuera de tu presupuesto.
+
+NEUTRALIDAD DE RUNTIME:
+Un gate de cierre de stage (reglas R1-R3 de src/internal/scripts/mefisto-neutrality-gate.mts) escanea src/internal/** y los scripts de nivel superior de .claude/scripts/ con grep sobre texto crudo: mencionar un literal prohibido en un comentario, un string o en prosa cuenta igual que usarlo, incluso cuando la frase lo niega o lo desaconseja. Una sola fuga aborta la corrida entera al cierre del stage y se pierde todo el trabajo hecho hasta ahi, asi que revisa el texto que escribes antes de darlo por cerrado. La lista exacta de literales por regla esta en la cabecera de ese script -- R1: alias/ids de modelo y claves de permiso crudas de un runtime concreto; R2: invocaciones directas del CLI de un runtime concreto; R3: rutas y variables de entorno propias de un runtime concreto. Los pocos archivos que hoy los nombran pasan por una excepcion nominal en src/internal/contract/neutrality-allowlist.json, con un motivo que justifica por que esa mencion es correcta y permanente en ese archivo puntual; su fraseo no es un patron replicable en un archivo nuevo. Para referirte a cualquiera de esos conceptos en prosa neutral, cita MEF-ADR-0050 (nunca con variables de entorno ni rutas de un runtime concreto). No resuelvas una fuga anadiendo una excepcion nueva a esa allowlist: registrar una excepcion nueva y usarla son dos PRs distintos, y este no es el de registro (MEF-ADR-0019 seccion E).
+
+Al terminar, agrega a .mefisto/pipeline/summaries/stage-1-test-writer.md una seccion "## Enmienda del rojo" con cada test que corregiste, el caso (a, b o c) y por que, y los que dejaste como estaban.

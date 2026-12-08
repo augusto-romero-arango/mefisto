@@ -23,8 +23,8 @@ const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*)['"]([^'"]+)['"]/g
 const posix = (path: string): string => path.split(sep).join('/')
 
 /** Archivos de test: la especificacion que el implementer nunca toca (MEF-ADR-0060 decision 4). */
-export function isTestFile(_path: string): boolean {
-  throw new Error('no implementado')
+export function isTestFile(path: string): boolean {
+  return MOD_TEST.test(path) && !FIXTURES.test(path)
 }
 
 /** Tests, sus helpers y fixtures. */

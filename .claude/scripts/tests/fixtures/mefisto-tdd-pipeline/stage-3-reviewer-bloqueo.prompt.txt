@@ -31,7 +31,7 @@ Antes de refactorizar, resuelve el bloqueo:
 1. Verifica la hipotesis del reporte contra el issue: decide si el defecto esta en el test o en el codigo de produccion.
 2. Si esta en produccion, implementalo.
 3. Solo modificas o retiras un test bloqueado en uno de estos casos: (a) afirma el comportamiento que el issue cambia o retira; (b) exige algo imposible por una decision explicita del issue o de un ADR; (c) tiene un error propio que no depende de la implementacion (fixture, ruta o preparacion equivocados). Preserva su intencion y nunca debilites una asercion para que pase. Si lo retiras, declaralo como dice la regla 3 de abajo.
-4. Agrega a .mefisto/pipeline/blockage-report.md una seccion "## Resolucion del reviewer" con cada test que tocaste, el caso que aplicaste y por que. Si no puedes resolverlo, deja ahi tu diagnostico: la corrida aborta sin PR.
+4. Agrega a .mefisto/pipeline/blockage-report.md una seccion "## Resolucion del reviewer" con cada test que tocaste, el caso que aplicaste y por que. Si no puedes resolverlo, deja ahi tu diagnostico: la corrida termina como PR draft con el label bloqueado (MEF-ADR-0060).
 
 Tu tarea: revisa la calidad de los cambios y refactoriza con los tests en verde antes, durante y despues.
 

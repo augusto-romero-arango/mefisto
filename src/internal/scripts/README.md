@@ -52,8 +52,10 @@ corre sobre el mismo motor que tooling (`lib/mefisto-internal-pipeline.mts`): te
 implementer (verde) y reviewer (refactor), con sus prompts en `lib/mefisto-tdd-texts.mts`. Los
 agentes dejan sus senales en `.mefisto/pipeline/` del worktree: `no-red-signal.md` (refactor con
 tests de caracterizacion en verde), `blockage-report.md` (el implementer no llego a verde: pasa al
-reviewer, que lo resuelve o la corrida aborta sin PR) y
-`refactor-signal.md` con `REMOVED_TESTS=<n>` (tests que retira el reviewer). Las piezas de sus
+test-writer en la enmienda del rojo y luego al reviewer) y
+`refactor-signal.md` con `REMOVED_TESTS=<n>` (tests que retira el reviewer). Un gate que falla da
+un turno correctivo al agente del stage (uno por gate, tres por corrida) y, si persiste, la corrida
+termina como PR draft con el label `bloqueado` y sale con codigo 3 (MEF-ADR-0060). Las piezas de sus
 gates, en `lib/`:
 
 - `mefisto-test-paths.mts`: que ruta es de test (tests, helpers y fixtures), la

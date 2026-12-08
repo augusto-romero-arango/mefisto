@@ -10,6 +10,8 @@
 // Ciclo: issue -> worktree -> test-writer (rojo) -> implementer (verde) -> reviewer (refactor)
 // -> sync con main -> suite completa -> PR -> limpieza. Los gates de cada stage (typecheck, rojo,
 // tests intactos, verde dirigido, perdida de tests) corren aqui, fuera del watchdog del agente.
+// Un gate que falla da un turno correctivo y, si persiste, escala o degrada la corrida a PR draft
+// `bloqueado` (MEF-ADR-0060).
 // Mismo entorno que mefisto-tooling-pipeline.mts.
 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -18,10 +20,21 @@ import { join } from 'node:path'
 import { capture, commandExists, isEntryPoint } from '../../../scripts/lib/cli.mts'
 import { runLogged } from '../../../scripts/lib/pipeline/pipeline-log.mts'
 import { readOrNull, removedTests } from '../../../scripts/lib/pipeline/tdd-gates.mts'
-import { runInternalPipeline } from './lib/mefisto-internal-pipeline.mts'
+import { CORRECTIONS_PER_RUN, runInternalPipeline } from './lib/mefisto-internal-pipeline.mts'
 import type { InternalPipelineDeps, InternalPipelineSpec, StageContext, StageReport } from './lib/mefisto-internal-pipeline.mts'
 import { classifyPreexisting, greenGate, redGate, suiteSurvivors, testLossGate, testsUntouchedGate, untouchedRed } from './lib/mefisto-tdd-gates.mts'
-import { BLOCKAGE_REPORT, NO_RED_SIGNAL, REFACTOR_SIGNAL, tddPullRequestBody, tddStage1Prompt, tddStage2Prompt, tddStage3Prompt } from './lib/mefisto-tdd-texts.mts'
+import {
+  BLOCKAGE_REPORT,
+  NO_RED_SIGNAL,
+  REFACTOR_SIGNAL,
+  tddCorrectionPrompt,
+  tddPullRequestBody,
+  tddRedAmendmentPrompt,
+  tddStage1Prompt,
+  tddStage2Prompt,
+  tddStage3Prompt,
+} from './lib/mefisto-tdd-texts.mts'
+import type { CorrectionRow } from './lib/mefisto-tdd-texts.mts'
 import { directedTests, isRunnableTestFile, isTestPath } from './lib/mefisto-test-paths.mts'
 import { failingFiles, rerunIsolated, runSuite, runTests, withFileLock } from './lib/mefisto-test-run.mts'
 import type { RunCommand, TestCase, TestRun, TestRunRequest } from './lib/mefisto-test-run.mts'
@@ -40,7 +53,7 @@ export type MefistoTddDeps = InternalPipelineDeps & { gates?: Partial<TddGateDep
 
 const NO_REPORT: StageReport = { seconds: '', holdSeconds: 0, resumed: false, summary: '' }
 
-/** HEAD de la fase roja, para retomar desde el stage 2 o 3. */
+/** HEAD de la fase roja (o de su ultima enmienda), para retomar y restaurar los tests. */
 const RED_HEAD_FILE = '.mefisto/pipeline/tdd-red-head'
 
 /** Tests preexistentes que la fase roja dejo en rojo sin que el test-writer los tocara. */
@@ -56,25 +69,109 @@ ${failing.join('\n')}
 `
 }
 
+/** Reporte que escribe el pipeline cuando el implementer no logra el verde ni reporta un bloqueo. */
+function unreportedBlockageReport(failing: readonly string[]): string {
+  return `## Bloqueo: el implementer no logro el verde
+
+Reporte del pipeline: tras el turno correctivo del implementer siguen en rojo estos tests y el implementer no dejo reporte de bloqueo.
+
+${failing.join('\n')}
+`
+}
+
+/** Nombre de cada gate en la tabla de turnos correctivos del PR; la clave nombra el turno en logs y metricas. */
+const GATE_LABELS: Readonly<Record<string, string>> = {
+  typecheck: 'Typecheck',
+  rojo: 'Rojo',
+  verde: 'Verde dirigido',
+  enmienda: 'Enmienda del rojo',
+  perdida: 'Perdida de tests',
+  suite: 'Suite completa',
+}
+
+const TASKS = {
+  typecheck: (role: string): string =>
+    role === 'test-writer'
+      ? 'Corrige los errores de tipos de tus tests y stubs: los stubs llevan su firma tipada definitiva. No implementes.'
+      : 'Corrige los errores de tipos sin cambiar lo que especifican los tests.',
+  rojo: 'Deja la fase roja como la exige el gate: tests nuevos que fallen por una asercion o por un stub que lanza, con los archivos de test cargando. No implementes.',
+  rojoRefactor: `Deja la fase roja como la exige el gate: tests nuevos que fallen por una asercion o por un stub, o, si son de caracterizacion y deben pasar en verde, la senal ${NO_RED_SIGNAL}. No implementes.`,
+  verde: `Haz pasar los tests en rojo. Si diagnosticas que un test esta mal planteado, no gastes el turno: escribe ${BLOCKAGE_REPORT} con tu hipotesis.`,
+  verdeReviewer: `Deja el verde dirigido: resuelve los tests en rojo segun las reglas de tu stage y, si habia un bloqueo heredado, completa la seccion "## Resolucion del reviewer" de ${BLOCKAGE_REPORT}.`,
+  perdida: `Restaura los tests que retiraste o, si retirarlos es correcto, declara cuantos con la linea REMOVED_TESTS=<n> en ${REFACTOR_SIGNAL} y explica por que en tu resumen.`,
+  suite: 'Corrige las regresiones: tests que pasan en origin/main y fallan en la rama. Corre solo esos archivos.',
+}
+
+type Check = { ok: true; line: string } | { ok: false; evidence: string }
+
 const OUTPUT_TAIL_LINES = 40
 
 const lines = (text: string): string[] => text.split('\n').filter((line) => line.length > 0)
 const tail = (text: string): string => lines(text).slice(-OUTPUT_TAIL_LINES).join('\n')
 const caseLine = (testCase: TestCase): string =>
   `${testCase.file} :: ${testCase.name}${testCase.message === undefined ? '' : ` -- ${testCase.message}`}`
+const caseBullets = (cases: readonly TestCase[]): string => cases.map((each) => `- ${caseLine(each)}`).join('\n')
 
 export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): InternalPipelineSpec {
   const gateDeps: TddGateDeps = { typecheck, runTests, run: capture, ...overrides }
   const gates: string[] = []
+  const corrections: CorrectionRow[] = []
   let reviewerTests: string[] = []
   let preexisting: string[] = []
   let blockageResolved: string | null = null
+  let restoredTests: string[] = []
+  let helpers: string[] = []
 
   const seconds = (ctx: StageContext, startedMs: number): number => Math.round((ctx.now().getTime() - startedMs) / 1000)
   const record = (ctx: StageContext, line: string): void => {
     gates.push(`- ${line}`)
     ctx.eventLine(`[gate] ${line}`)
     ctx.log.success(line)
+  }
+
+  type Turn = { gate: keyof typeof GATE_LABELS; stage: string; role: string; task: string }
+
+  /** Corre el turno correctivo de `turn` con `evidence`; false si no quedaba presupuesto. */
+  const correct = (ctx: StageContext, turn: Turn, evidence: string): Promise<boolean> =>
+    ctx.runCorrection(
+      turn.gate,
+      turn.stage,
+      turn.role,
+      tddCorrectionPrompt({
+        projectName: ctx.projectName,
+        issue: ctx.issue,
+        issueContext: ctx.issueContext,
+        timeout: ctx.timeoutOf(turn.role),
+        role: turn.role,
+        stage: turn.stage,
+        gate: GATE_LABELS[turn.gate] ?? turn.gate,
+        evidence,
+        task: turn.task,
+      }),
+    )
+
+  /**
+   * Un gate con su turno correctivo (MEF-ADR-0060 decision 1): si `check` falla, el agente del
+   * stage recibe la evidencia y el gate se re-evalua una vez. Devuelve el ultimo resultado.
+   */
+  const corrected = async (
+    ctx: StageContext,
+    turn: Turn,
+    check: () => Check | Promise<Check>,
+    afterCorrection: () => void = () => {},
+  ): Promise<Check> => {
+    let result = await check()
+    if (!result.ok) {
+      const evidence = result.evidence
+      if (!(await correct(ctx, turn, evidence))) {
+        return { ok: false, evidence: `${evidence}\n\n(sin turno correctivo disponible: la corrida agoto los ${CORRECTIONS_PER_RUN} de MEF-ADR-0060)` }
+      }
+      afterCorrection()
+      result = await check()
+      corrections.push({ gate: GATE_LABELS[turn.gate] ?? turn.gate, stage: turn.stage, role: turn.role, result: result.ok ? 'corregido' : 'persiste' })
+    }
+    if (result.ok) record(ctx, result.line)
+    return result
   }
 
   /** Rutas cambiadas desde `sha`, commiteadas o no, mas las nuevas sin seguimiento. */
@@ -92,50 +189,32 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
       run: gateDeps.run,
     })
 
-  const typecheckGate = (ctx: StageContext, stage: string): void => {
-    const started = ctx.now().getTime()
-    const result = gateDeps.typecheck({ repoRoot: ctx.repoRoot, worktree: ctx.worktree, run: gateDeps.run })
-    if (result.status === 'unavailable') ctx.abort(`Gate de typecheck no disponible (stage ${stage}):\n${tail(result.output)}`)
-    if (result.status === 'fail') {
-      ctx.abort(`Stage ${stage} fallido: el typecheck no pasa.\n${tail(result.output)}\nCorrige en el worktree (${ctx.worktree}) y retoma con:\n${ctx.resumeCommand(stage === 'final' ? '3' : stage)}`)
-    }
-    record(ctx, `Typecheck (stage ${stage}): pasa (${seconds(ctx, started)} s)`)
+  const typecheckGate = async (ctx: StageContext, stage: string, role: string): Promise<void> => {
+    const result = await corrected(ctx, { gate: 'typecheck', stage, role, task: TASKS.typecheck(role) }, () => {
+      const started = ctx.now().getTime()
+      const outcome = gateDeps.typecheck({ repoRoot: ctx.repoRoot, worktree: ctx.worktree, run: gateDeps.run })
+      if (outcome.status === 'unavailable') ctx.abort(`Gate de typecheck no disponible (stage ${stage}):\n${tail(outcome.output)}`)
+      return outcome.status === 'fail'
+        ? { ok: false, evidence: tail(outcome.output) }
+        : { ok: true, line: `Typecheck (stage ${stage}): pasa (${seconds(ctx, started)} s)` }
+    })
+    if (!result.ok) ctx.degrade(`Stage ${stage}: el typecheck no pasa.\n${result.evidence}`)
   }
 
-  const directedGreen = (ctx: StageContext, stage: string): void => {
-    const started = ctx.now().getTime()
-    const files = directedTests(ctx.worktree, changedSince(ctx, ctx.snapshot))
-    const run = testRun(ctx, `verde-${stage}`, files)
-    const verdict = greenGate(run)
-    if (verdict.kind === 'incomplete') ctx.abort(`Stage ${stage} fallido: la corrida del verde dirigido no termino.\n${tail(run.output)}`)
-    if (verdict.kind !== 'passed') {
-      ctx.abort(
-        `Stage ${stage} fallido: el verde dirigido tiene tests en rojo:\n${verdict.failing.map(caseLine).join('\n')}\nRetoma con:\n${ctx.resumeCommand(stage)}`,
-      )
+  /** Revierte `paths` a como estaban en `sha` (o los borra si no existian) y hace commit. */
+  const restorePaths = (ctx: StageContext, sha: string, paths: readonly string[], message: string): void => {
+    for (const path of paths) {
+      if (ctx.run('git', ['-C', ctx.worktree, 'cat-file', '-e', `${sha}:${path}`]).status === 0) ctx.worktreeGit(['checkout', sha, '--', path])
+      else rmSync(join(ctx.worktree, path), { force: true })
     }
-    record(ctx, `Verde dirigido (stage ${stage}): ${run.cases.length} tests en ${files.length} archivos (${seconds(ctx, started)} s)`)
+    ctx.worktreeGit(['add', '-A', '--', ...paths])
+    if (ctx.run('git', ['-C', ctx.worktree, 'diff', '--cached', '--quiet']).status !== 0) ctx.worktreeGit(['commit', '-q', '-m', message])
   }
 
-  const stage1 = async (ctx: StageContext): Promise<void> => {
-    const { abort, issue, worktree } = ctx
-    ctx.log.header('Stage 1: Test Writer (fase roja)')
-    const isRefactor = ctx.issueLabels.includes('tipo:refactor')
-    const outcome = await ctx.runAgent(
-      '1',
-      'test-writer',
-      tddStage1Prompt({ projectName: ctx.projectName, issue, issueContext: ctx.issueContext, timeout: ctx.timeoutOf('test-writer'), isRefactor }),
-    )
-    const committed = ctx.run('git', ['-C', worktree, 'diff', '--quiet', ctx.snapshot, 'HEAD']).status !== 0
-    const pending = lines(ctx.run('git', ['-C', worktree, 'status', '--porcelain', '--', ...WRITER_CHANGE_PATHS]).stdout).length > 0
-    if (!committed && !pending) abort('El test-writer no genero ningun cambio.')
-    if (ctx.scopeViolated()) abort('Stage 1 fallido: el test-writer toco archivos fuera del scope de Mefisto.')
-    await ctx.runNeutralityGate('1', 'test-writer')
-    ctx.autoCommit('test-writer', `test(#${issue}): fase roja`)
-
-    typecheckGate(ctx, '1')
+  const redCheck = (ctx: StageContext, isRefactor: boolean): Check => {
     const started = ctx.now().getTime()
     const run = testRun(ctx, 'rojo', issueTestFiles(ctx))
-    const verdict = redGate(run, { noRed: isRefactor && existsSync(join(worktree, NO_RED_SIGNAL)) })
+    const verdict = redGate(run, { noRed: isRefactor && existsSync(join(ctx.worktree, NO_RED_SIGNAL)) })
     if (verdict.kind === 'abort') {
       const reasons = {
         incomplete: `la corrida de los tests no termino.\n${tail(run.output)}`,
@@ -145,14 +224,36 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
           ? `todos los tests pasan y falta la senal ${NO_RED_SIGNAL}.`
           : 'todos los tests pasan: ningun test especifica algo que falte implementar.',
       }
-      abort(`Gate rojo fallido: ${reasons[verdict.reason]}`)
+      return { ok: false, evidence: `Gate rojo fallido: ${reasons[verdict.reason]}` }
     }
-    record(
-      ctx,
-      verdict.kind === 'red-confirmed'
-        ? `Rojo (stage 1): ${verdict.red.length} de ${run.cases.length} tests en rojo (${seconds(ctx, started)} s)`
-        : `Rojo (stage 1): todo verde con la senal no-red de tipo:refactor (${seconds(ctx, started)} s)`,
+    return {
+      ok: true,
+      line:
+        verdict.kind === 'red-confirmed'
+          ? `Rojo (stage 1): ${verdict.red.length} de ${run.cases.length} tests en rojo (${seconds(ctx, started)} s)`
+          : `Rojo (stage 1): todo verde con la senal no-red de tipo:refactor (${seconds(ctx, started)} s)`,
+    }
+  }
+
+  const stage1 = async (ctx: StageContext): Promise<void> => {
+    const { issue, worktree } = ctx
+    ctx.log.header('Stage 1: Test Writer (fase roja)')
+    const isRefactor = ctx.issueLabels.includes('tipo:refactor')
+    const outcome = await ctx.runAgent(
+      '1',
+      'test-writer',
+      tddStage1Prompt({ projectName: ctx.projectName, issue, issueContext: ctx.issueContext, timeout: ctx.timeoutOf('test-writer'), isRefactor }),
     )
+    if (ctx.scopeViolated()) ctx.abort('Stage 1 fallido: el test-writer toco archivos fuera del scope de Mefisto.')
+    await ctx.runNeutralityGate('1', 'test-writer')
+    ctx.autoCommit('test-writer', `test(#${issue}): fase roja`)
+
+    await typecheckGate(ctx, '1', 'test-writer')
+    const red = await corrected(ctx, { gate: 'rojo', stage: '1', role: 'test-writer', task: isRefactor ? TASKS.rojoRefactor : TASKS.rojo }, () =>
+      redCheck(ctx, isRefactor),
+    )
+    if (!red.ok) ctx.degrade(red.evidence)
+    if (corrections.some((row) => row.gate === GATE_LABELS.rojo)) await typecheckGate(ctx, '1', 'test-writer')
     mkdirSync(join(worktree, '.mefisto', 'pipeline'), { recursive: true })
     writeFileSync(join(worktree, RED_HEAD_FILE), `${ctx.worktreeGit(['rev-parse', 'HEAD'])}\n`)
     warnPreexistingRed(ctx)
@@ -170,7 +271,7 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
     const started = ctx.now().getTime()
     const red = untouchedRed(testRun(ctx, 'preexistentes', related), changed)
     if (red.length === 0) return
-    writeFileSync(join(ctx.worktree, PREEXISTING_RED_FILE), `${red.map((each) => `- ${caseLine(each)}`).join('\n')}\n`)
+    writeFileSync(join(ctx.worktree, PREEXISTING_RED_FILE), `${caseBullets(red)}\n`)
     record(ctx, `Aviso (stage 1): ${red.length} tests preexistentes en rojo tras la fase roja (${seconds(ctx, started)} s)`)
   }
 
@@ -180,8 +281,24 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
     return content.trim()
   }
 
+  /**
+   * Tests intactos (MEF-ADR-0060 decision 4): los archivos de test que toco el implementer vuelven
+   * al commit de la fase roja; los helpers y fixtures quedan, para la auditoria del reviewer.
+   */
+  const restoreTouchedTests = (ctx: StageContext, redHead: string, first: boolean): void => {
+    const verdict = testsUntouchedGate(changedSince(ctx, redHead))
+    helpers = [...new Set([...helpers, ...verdict.helpers])]
+    if (verdict.ok) {
+      if (first) record(ctx, 'Tests intactos (stage 2): ninguna ruta de test cambio')
+      return
+    }
+    restorePaths(ctx, redHead, verdict.touched, `mefisto-tdd(#${ctx.issue}): restaurar tests al commit de la fase roja`)
+    restoredTests = [...new Set([...restoredTests, ...verdict.touched])]
+    record(ctx, `Tests intactos (stage 2): ${verdict.touched.length} archivos de test restaurados al commit de la fase roja`)
+  }
+
   const stage2 = async (ctx: StageContext): Promise<void> => {
-    const { abort, issue, worktree } = ctx
+    const { issue, worktree } = ctx
     ctx.log.header('Stage 2: Implementer (fase verde)')
     const redHead = redHeadOf(ctx)
     const testFiles = issueTestFiles(ctx)
@@ -196,62 +313,113 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
         timeout: ctx.timeoutOf('implementer'),
         redHead,
         testFiles,
-        redTests: red.length === 0 ? '(ninguno: refactor con la senal no-red)' : red.map((each) => `- ${caseLine(each)}`).join('\n'),
+        redTests: red.length === 0 ? '(ninguno: refactor con la senal no-red)' : caseBullets(red),
         preexistingRed: (readOrNull(join(worktree, PREEXISTING_RED_FILE)) ?? '').replace(/\n+$/, ''),
       }),
     )
-    if (ctx.scopeViolated()) abort('Stage 2 fallido: el implementer toco archivos fuera del scope de Mefisto.')
+    if (ctx.scopeViolated()) ctx.abort('Stage 2 fallido: el implementer toco archivos fuera del scope de Mefisto.')
     await ctx.runNeutralityGate('2', 'implementer')
     ctx.autoCommit('implementer', `mefisto-tdd(#${issue}): implementacion`)
 
-    const untouched = testsUntouchedGate(changedSince(ctx, redHead))
-    if (!untouched.ok) abort(`Gate de tests intactos fallido: el implementer toco rutas de test:\n${untouched.touched.join('\n')}`)
-    record(ctx, 'Tests intactos (stage 2): ninguna ruta de test cambio')
-    typecheckGate(ctx, '2')
-    implementerGreen(ctx)
+    restoreTouchedTests(ctx, redHead, true)
+    await typecheckGate(ctx, '2', 'implementer')
+    restoreTouchedTests(ctx, redHead, false)
+    if (helpers.length > 0) record(ctx, `Helpers de test (stage 2): ${helpers.length} modificados por el implementer; los audita el reviewer`)
+    await implementerGreen(ctx, redHead)
     ctx.finishStage('2', 'implementer', outcome)
     ctx.log.success('Stage 2 completado')
   }
 
-  /**
-   * Verde dirigido del stage 2. Un bloqueo no aborta: el reporte del implementer, o el que escribe
-   * el pipeline si solo quedan rojos preexistentes, pasa al reviewer.
-   */
-  const implementerGreen = (ctx: StageContext): void => {
+  type GreenState =
+    | { kind: 'passed'; line: string }
+    | { kind: 'blocked'; failing: TestCase[]; cause: 'reportado' | 'preexistentes' | 'sin-verde' }
+    | { kind: 'red'; failing: TestCase[]; evidence: string }
+
+  const greenState = (ctx: StageContext, stage: string): GreenState => {
     const started = ctx.now().getTime()
-    const reportFile = join(ctx.worktree, BLOCKAGE_REPORT)
     const changed = changedSince(ctx, ctx.snapshot)
     const files = directedTests(ctx.worktree, changed)
-    const run = testRun(ctx, 'verde-2', files)
-    const verdict = greenGate(run, { report: readOrNull(reportFile), changed })
-    if (verdict.kind === 'incomplete') ctx.abort(`Stage 2 fallido: la corrida del verde dirigido no termino.\n${tail(run.output)}`)
-    if (verdict.kind === 'red') {
-      ctx.abort(`Stage 2 fallido: el verde dirigido tiene tests en rojo:\n${verdict.failing.map(caseLine).join('\n')}\nRetoma con:\n${ctx.resumeCommand('2')}`)
+    const run = testRun(ctx, `verde-${stage}`, files)
+    const verdict = greenGate(run, { report: readOrNull(join(ctx.worktree, BLOCKAGE_REPORT)), changed })
+    if (verdict.kind === 'passed') return { kind: 'passed', line: `Verde dirigido (stage ${stage}): ${run.cases.length} tests en ${files.length} archivos (${seconds(ctx, started)} s)` }
+    if (verdict.kind === 'incomplete') return { kind: 'red', failing: [], evidence: `La corrida del verde dirigido no termino.\n${tail(run.output)}` }
+    if (verdict.kind === 'red') return { kind: 'red', failing: verdict.failing, evidence: `Tests en rojo en el verde dirigido:\n${caseBullets(verdict.failing)}` }
+    return { kind: 'blocked', failing: verdict.failing, cause: verdict.kind === 'preexisting' ? 'preexistentes' : 'reportado' }
+  }
+
+  /**
+   * Verde dirigido del stage 2 (MEF-ADR-0060 decision 3): un rojo sin reporte da un turno
+   * correctivo al implementer; un bloqueo, reportado o de tests preexistentes, va primero al
+   * test-writer (enmienda del rojo) y, si persiste, al reviewer.
+   */
+  const implementerGreen = async (ctx: StageContext, redHead: string): Promise<void> => {
+    const reportFile = join(ctx.worktree, BLOCKAGE_REPORT)
+    let state = greenState(ctx, '2')
+    if (state.kind === 'red') {
+      if (await correct(ctx, { gate: 'verde', stage: '2', role: 'implementer', task: TASKS.verde }, state.evidence)) {
+        restoreTouchedTests(ctx, redHead, false)
+        state = greenState(ctx, '2')
+        corrections.push({ gate: GATE_LABELS.verde ?? 'verde', stage: '2', role: 'implementer', result: state.kind === 'passed' ? 'corregido' : 'persiste' })
+      }
+      if (state.kind === 'red') {
+        writeFileSync(reportFile, unreportedBlockageReport(state.failing.map((each) => `- ${caseLine(each)}`)))
+        state = { kind: 'blocked', failing: state.failing, cause: 'sin-verde' }
+      }
     }
-    if (verdict.kind === 'passed') {
+    if (state.kind === 'passed') {
       rmSync(reportFile, { force: true })
-      record(ctx, `Verde dirigido (stage 2): ${run.cases.length} tests en ${files.length} archivos (${seconds(ctx, started)} s)`)
+      record(ctx, state.line)
       return
     }
-    if (verdict.kind === 'preexisting') {
-      writeFileSync(reportFile, preexistingBlockageReport(verdict.failing.map((each) => `- ${caseLine(each)}`)))
-      record(ctx, `Bloqueo (stage 2): ${verdict.failing.length} tests preexistentes en rojo; sigue al reviewer (${seconds(ctx, started)} s)`)
-      return
-    }
-    record(ctx, `Bloqueo (stage 2): el implementer reporto un bloqueo con ${verdict.failing.length} tests en rojo; sigue al reviewer (${seconds(ctx, started)} s)`)
+    if (state.cause === 'preexistentes') writeFileSync(reportFile, preexistingBlockageReport(state.failing.map((each) => `- ${caseLine(each)}`)))
+    if (await redAmendment(ctx, state.failing)) return
+    const count = state.failing.length
+    record(
+      ctx,
+      {
+        preexistentes: `Bloqueo (stage 2): ${count} tests preexistentes en rojo; sigue al reviewer`,
+        reportado: `Bloqueo (stage 2): el implementer reporto un bloqueo con ${count} tests en rojo; sigue al reviewer`,
+        'sin-verde': `Bloqueo (stage 2): el implementer no logro el verde con ${count} tests en rojo; sigue al reviewer`,
+      }[state.cause],
+    )
+  }
+
+  /** Enmienda del rojo: el test-writer corrige sus tests (o los obsoletos) con el reporte. Devuelve si el verde pasa. */
+  const redAmendment = async (ctx: StageContext, failing: readonly TestCase[]): Promise<boolean> => {
+    const reportFile = join(ctx.worktree, BLOCKAGE_REPORT)
+    const before = ctx.worktreeGit(['rev-parse', 'HEAD'])
+    const prompt = tddRedAmendmentPrompt({
+      projectName: ctx.projectName,
+      issue: ctx.issue,
+      issueContext: ctx.issueContext,
+      timeout: ctx.timeoutOf('test-writer'),
+      report: readOrNull(reportFile) ?? '',
+      failing: caseBullets(failing),
+    })
+    if (!(await ctx.runCorrection('enmienda', '2', 'test-writer', prompt))) return false
+    const outsideTests = changedSince(ctx, before).filter((path) => !isTestPath(path) && !path.startsWith('changelog.d/'))
+    if (outsideTests.length > 0) restorePaths(ctx, before, outsideTests, `mefisto-tdd(#${ctx.issue}): revertir produccion tocada en la enmienda del rojo`)
+    writeFileSync(join(ctx.worktree, RED_HEAD_FILE), `${ctx.worktreeGit(['rev-parse', 'HEAD'])}\n`)
+    await typecheckGate(ctx, '2', 'test-writer')
+    const state = greenState(ctx, '2')
+    const passed = state.kind === 'passed'
+    corrections.push({ gate: GATE_LABELS.enmienda ?? 'enmienda', stage: '2', role: 'test-writer', result: passed ? 'corregido' : 'persiste' })
+    if (!passed) return false
+    rmSync(reportFile, { force: true })
+    record(ctx, `Enmienda del rojo (stage 2): el test-writer corrigio los tests; el verde dirigido pasa`)
+    record(ctx, state.line)
+    return true
   }
 
   const stage3 = async (ctx: StageContext): Promise<void> => {
-    const { abort, issue, worktree, snapshot } = ctx
+    const { issue, worktree, snapshot } = ctx
     ctx.log.header('Stage 3: Reviewer (refactor)')
     const testFiles = issueTestFiles(ctx)
     const headBefore = ctx.worktreeGit(['rev-parse', 'HEAD'])
     const before = testRun(ctx, 'antes-reviewer', testFiles)
     const report = readOrNull(join(worktree, BLOCKAGE_REPORT))
     const blockage =
-      report === null
-        ? null
-        : { report, failing: failingDirected(ctx).map((each) => `- ${caseLine(each)}`).join('\n') || '(ninguno: el reporte no deja tests en rojo)' }
+      report === null ? null : { report, failing: caseBullets(failingDirected(ctx)) || '(ninguno: el reporte no deja tests en rojo)' }
     const outcome = await ctx.runAgent(
       '3',
       'reviewer',
@@ -266,32 +434,39 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
         diffNameStatus: ctx.worktreeGit(['diff', '--name-status', `${snapshot}..HEAD`]),
         testFiles,
         blockage,
+        helpers,
       }),
     )
-    if (ctx.scopeViolated()) abort('Stage 3 fallido: el reviewer toco archivos fuera del scope de Mefisto.')
+    if (ctx.scopeViolated()) ctx.abort('Stage 3 fallido: el reviewer toco archivos fuera del scope de Mefisto.')
     await ctx.runNeutralityGate('3', 'reviewer')
     ctx.autoCommit('reviewer', `mefisto-tdd(#${issue}): revision y refactor`)
 
-    typecheckGate(ctx, '3')
-    if (blockage === null) directedGreen(ctx, '3')
-    else resolvedBlockage(ctx)
-    const declared = removedTests(readOrNull(join(worktree, REFACTOR_SIGNAL)))
-    const removed = 'invalid' in declared ? abort(`REMOVED_TESTS de ${REFACTOR_SIGNAL} no es un entero: '${declared.invalid}'`) : declared.value
-    const after = testRun(
-      ctx,
-      'despues-reviewer',
-      testFiles.filter((file) => existsSync(join(worktree, file))),
-    )
-    const loss = testLossGate(before, after, removed)
-    if (loss.kind === 'abort') {
-      abort(
-        `Gate de perdida de tests fallido: ${loss.before} tests antes del reviewer, ${loss.after} despues y ${loss.removed} declarados en ${REFACTOR_SIGNAL}.\nYa no estan:\n${loss.missing.join('\n')}`,
-      )
-    }
-    record(ctx, `Perdida de tests (stage 3): ${before.cases.length} antes, ${after.cases.length} despues, ${removed} declarados`)
+    await typecheckGate(ctx, '3', 'reviewer')
+    await reviewerGreen(ctx, blockage !== null)
+    const loss = await corrected(ctx, { gate: 'perdida', stage: '3', role: 'reviewer', task: TASKS.perdida }, () => testLossCheck(ctx, before, testFiles))
+    if (!loss.ok) ctx.degrade(loss.evidence)
     reviewerTests = changedSince(ctx, headBefore).filter(isTestPath)
     ctx.finishStage('3', 'reviewer', outcome)
     ctx.log.success('Stage 3 completado')
+  }
+
+  const testLossCheck = (ctx: StageContext, before: TestRun, testFiles: readonly string[]): Check => {
+    const declared = removedTests(readOrNull(join(ctx.worktree, REFACTOR_SIGNAL)))
+    if ('invalid' in declared) return { ok: false, evidence: `REMOVED_TESTS de ${REFACTOR_SIGNAL} no es un entero: '${declared.invalid}'` }
+    const removed = declared.value
+    const after = testRun(
+      ctx,
+      'despues-reviewer',
+      testFiles.filter((file) => existsSync(join(ctx.worktree, file))),
+    )
+    const loss = testLossGate(before, after, removed)
+    if (loss.kind === 'abort') {
+      return {
+        ok: false,
+        evidence: `Gate de perdida de tests fallido: ${loss.before} tests antes del reviewer, ${loss.after} despues y ${loss.removed} declarados en ${REFACTOR_SIGNAL}.\nYa no estan:\n${loss.missing.join('\n')}`,
+      }
+    }
+    return { ok: true, line: `Perdida de tests (stage 3): ${before.cases.length} antes, ${after.cases.length} despues, ${removed} declarados` }
   }
 
   const failingDirected = (ctx: StageContext): TestCase[] =>
@@ -299,44 +474,48 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
       (each) => each.outcome === 'fail' || each.outcome === 'cancelled',
     )
 
-  /** Stage 3 con un bloqueo heredado: el reviewer debe dejar el verde dirigido; si no, aborta sin PR. */
-  const resolvedBlockage = (ctx: StageContext): void => {
+  /** Verde dirigido del stage 3: con un bloqueo heredado, el reviewer debe resolverlo; si no, degrada. */
+  const reviewerGreen = async (ctx: StageContext, inherited: boolean): Promise<void> => {
     const started = ctx.now().getTime()
-    const files = directedTests(ctx.worktree, changedSince(ctx, ctx.snapshot))
-    const run = testRun(ctx, 'verde-3', files)
-    const verdict = greenGate(run)
+    const check = (): Check => {
+      const files = directedTests(ctx.worktree, changedSince(ctx, ctx.snapshot))
+      const run = testRun(ctx, 'verde-3', files)
+      const verdict = greenGate(run)
+      if (verdict.kind === 'passed') {
+        return {
+          ok: true,
+          line: inherited
+            ? `Bloqueo resuelto por el reviewer (stage 3): ${run.cases.length} tests en verde en ${files.length} archivos (${seconds(ctx, started)} s)`
+            : `Verde dirigido (stage 3): ${run.cases.length} tests en ${files.length} archivos (${seconds(ctx, started)} s)`,
+        }
+      }
+      if (verdict.kind === 'incomplete') return { ok: false, evidence: `La corrida del verde dirigido no termino.\n${tail(run.output)}` }
+      return { ok: false, evidence: `Tests en rojo en el verde dirigido:\n${caseBullets(verdict.failing)}` }
+    }
+    const result = await corrected(ctx, { gate: 'verde', stage: '3', role: 'reviewer', task: TASKS.verdeReviewer }, check)
     const report = readOrNull(join(ctx.worktree, BLOCKAGE_REPORT)) ?? ''
-    if (verdict.kind === 'incomplete') ctx.abort(`Stage 3 fallido: la corrida del verde dirigido no termino.\n${tail(run.output)}`)
-    if (verdict.kind !== 'passed') {
-      const failing = 'failing' in verdict ? verdict.failing.map(caseLine).join('\n') : ''
-      ctx.abort(
-        `El bloqueo del implementer persiste tras el reviewer: el verde dirigido tiene tests en rojo:\n${failing}\n\nReporte (${BLOCKAGE_REPORT}):\n${report}\nRetoma con:\n${ctx.resumeCommand('3')}`,
+    if (!result.ok) {
+      ctx.degrade(
+        inherited
+          ? `El bloqueo del implementer persiste tras el reviewer.\n${result.evidence}\n\nReporte (${BLOCKAGE_REPORT}):\n${report}`
+          : `Stage 3: el verde dirigido no pasa tras el reviewer.\n${result.evidence}`,
       )
     }
-    blockageResolved = report
-    record(ctx, `Bloqueo resuelto por el reviewer (stage 3): ${run.cases.length} tests en verde en ${files.length} archivos (${seconds(ctx, started)} s)`)
+    if (inherited) blockageResolved = report
   }
 
-  const fullSuite = async (ctx: StageContext): Promise<void> => {
-    const { abort, worktree, repoRoot } = ctx
-    ctx.log.header('Suite completa')
-    typecheckGate(ctx, 'final')
-    const resultsDir = join(ctx.logDir, `mefisto-tdd-suite-${ctx.timestamp}-issue-${ctx.issueLogTag}`)
-    await withFileLock(join(repoRoot, '.mefisto', 'test-suite.lock'), async () => {
+  const suiteCheck = async (ctx: StageContext, attempt: number): Promise<Check> => {
+    const { worktree, repoRoot } = ctx
+    const resultsDir = join(ctx.logDir, `mefisto-tdd-suite-${ctx.timestamp}-issue-${ctx.issueLogTag}${attempt > 0 ? `-${attempt}` : ''}`)
+    return withFileLock(join(repoRoot, '.mefisto', 'test-suite.lock'), async (): Promise<Check> => {
       const started = ctx.now().getTime()
       const full = runSuite({ root: worktree, resultsFile: join(resultsDir, 'suite.jsonl'), run: gateDeps.run })
-      if (!full.complete) abort(`La suite completa no termino.\n${tail(full.output)}`)
+      if (!full.complete) ctx.degrade(`La suite completa no termino.\n${tail(full.output)}`)
       const failing = failingFiles(full)
-      if (failing.length === 0) {
-        record(ctx, `Suite completa: ${full.cases.length} tests en verde (${seconds(ctx, started)} s)`)
-        return
-      }
+      if (failing.length === 0) return { ok: true, line: `Suite completa: ${full.cases.length} tests en verde (${seconds(ctx, started)} s)` }
       const survivors = suiteSurvivors(rerunIsolated({ root: worktree, resultsDir: join(resultsDir, 'aislados'), run: gateDeps.run }, failing))
-      if (survivors.length === 0) {
-        record(ctx, `Suite completa: verde tras re-correr aislados ${failing.join(', ')} (${seconds(ctx, started)} s)`)
-        return
-      }
-      const mainTree = join(repoRoot, '.mefisto', 'worktrees', `mefisto-tdd-main-${ctx.issue}-${ctx.timestamp}`)
+      if (survivors.length === 0) return { ok: true, line: `Suite completa: verde tras re-correr aislados ${failing.join(', ')} (${seconds(ctx, started)} s)` }
+      const mainTree = join(repoRoot, '.mefisto', 'worktrees', `mefisto-tdd-main-${ctx.issue}-${ctx.timestamp}-${attempt}`)
       ctx.worktreeGit(['worktree', 'add', '--detach', mainTree, 'origin/main'])
       let mainRuns: Map<string, TestRun>
       try {
@@ -347,12 +526,20 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
       }
       const classified = classifyPreexisting(survivors, mainRuns)
       if (classified.regressions.length > 0) {
-        abort(`La suite completa tiene regresiones (rojas en la rama, verdes en origin/main):\n${classified.regressions.map(caseLine).join('\n')}`)
+        return { ok: false, evidence: `La suite completa tiene regresiones (rojas en la rama, verdes en origin/main):\n${caseBullets(classified.regressions)}` }
       }
       preexisting = classified.preexisting.map(caseLine)
       ctx.log.warn(`Rojos preexistentes en origin/main: ${preexisting.length}`)
-      record(ctx, `Suite completa: sin regresiones; ${preexisting.length} rojos preexistentes en main (${seconds(ctx, started)} s)`)
+      return { ok: true, line: `Suite completa: sin regresiones; ${preexisting.length} rojos preexistentes en main (${seconds(ctx, started)} s)` }
     })
+  }
+
+  const fullSuite = async (ctx: StageContext): Promise<void> => {
+    ctx.log.header('Suite completa')
+    await typecheckGate(ctx, 'final', 'reviewer')
+    let attempt = 0
+    const result = await corrected(ctx, { gate: 'suite', stage: 'final', role: 'reviewer', task: TASKS.suite }, () => suiteCheck(ctx, attempt++))
+    if (!result.ok) ctx.degrade(result.evidence)
   }
 
   return {
@@ -370,7 +557,7 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
       await stage3(ctx)
     },
     beforePublish: fullSuite,
-    prBody: ({ stages, commits, metricsTable, reference, issue }) =>
+    prBody: ({ stages, blocked, commits, metricsTable, reference, issue }) =>
       tddPullRequestBody({
         testWriter: stages.get('test-writer') ?? NO_REPORT,
         implementer: stages.get('implementer') ?? NO_REPORT,
@@ -379,6 +566,10 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
         reviewerTests,
         preexisting,
         blockageResolved,
+        restoredTests,
+        helpers,
+        corrections,
+        blocked,
         commits,
         metricsTable,
         reference,

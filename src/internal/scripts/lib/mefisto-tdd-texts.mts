@@ -116,10 +116,10 @@ $PREEXISTING_BLOCK
 Tu tarea: implementa el codigo de produccion que hace pasar esos tests, minimo y limpio, siguiendo los patrones del repo.
 
 REGLAS DE LA FASE VERDE:
-1. Los tests son la especificacion. NUNCA agregues, modifiques ni elimines tests, helpers ni fixtures de test (las carpetas tests/ y fixtures/). Un gate compara las rutas de test contra ${input.redHead} y aborta la corrida si alguna cambio.
+1. Los tests son la especificacion. NUNCA agregues, modifiques ni elimines archivos de test (*.test.mts, *.test.ts): si los tocas, el pipeline los restaura al commit ${input.redHead} antes de correr los gates. Si la implementacion lo exige, puedes ajustar helpers y fixtures de test (el resto de las carpetas tests/ y fixtures/) sin cambiar lo que un test verifica: el reviewer los audita y el PR los lista.
 2. Reemplaza los stubs 'no implementado' por la implementacion real; no dejes ninguno.
 3. El typecheck (tsc -p src/internal/tsconfig.json) debe pasar.
-4. Si tras 5 intentos enfocados, con enfoques distintos, un test sigue en rojo, o diagnosticas que un test esta mal planteado (contradice el issue o exige algo imposible): DETENTE con ese test. Termina el resto de la implementacion, haz commit y escribe ${BLOCKAGE_REPORT} con cada test bloqueado, lo que intentaste y tu hipotesis (test defectuoso o implementacion pendiente). El pipeline sigue al reviewer, que decide si el test es defectuoso; no mueras por timeout.
+4. Si tras 5 intentos enfocados, con enfoques distintos, un test sigue en rojo, o diagnosticas que un test esta mal planteado (contradice el issue o exige algo imposible): DETENTE con ese test. Termina el resto de la implementacion, haz commit y escribe ${BLOCKAGE_REPORT} con cada test bloqueado, lo que intentaste y tu hipotesis (test defectuoso o implementacion pendiente). El pipeline se lo pasa al test-writer (enmienda del rojo) y, si sigue en rojo, al reviewer; no mueras por timeout.
 5. Haz commits descriptivos en espanol. Anota el cambio como fragmento changelog.d/${input.issue}.<categoria>.md (added, changed, fixed o removed; ver changelog.d/README.md). NUNCA edites CHANGELOG.md.
 
 ${SCOPE_BLOCK}
@@ -137,7 +137,7 @@ Al terminar, escribe un resumen en .mefisto/pipeline/summaries/stage-2-implement
       : `
 TESTS PREEXISTENTES EN ROJO (ya existian, el test-writer no los toco y quedaron en rojo tras la fase roja):
 ${input.preexistingRed}
-Los que pasen a verde al implementar no requieren accion. Si alguno sigue en rojo tras implementar lo que pide el issue porque afirma el comportamiento que el issue cambia, no gastes intentos en el: anotalo en ${BLOCKAGE_REPORT} con la hipotesis "test defectuoso".
+Los que pasen a verde al implementar no requieren accion. Si alguno sigue en rojo tras implementar lo que pide el issue porque afirma el comportamiento que el issue cambia, no gastes intentos en el: anotalo en ${BLOCKAGE_REPORT} con la hipotesis "test obsoleto": el test-writer lo actualiza en la enmienda del rojo.
 `
   const withContext = substitute(substitute(template, '$ISSUE_CONTEXT', input.issueContext), '$RED_TESTS', input.redTests)
   return substitute(withContext, '$PREEXISTING_BLOCK', preexisting)
@@ -175,7 +175,7 @@ $DIFF_NAME_STATUS
 
 Archivos de test del issue (${input.blockage === null ? 'en verde' : 'con los rojos del bloqueo de abajo'}):
 ${input.testFiles.map((file) => `- ${file}`).join('\n')}
-$BLOCKAGE_BLOCK
+$HELPERS_BLOCK$BLOCKAGE_BLOCK
 Tu tarea: revisa la calidad de los cambios y refactoriza con los tests en verde antes, durante y despues.
 
 REGLAS DE LA FASE DE REFACTOR:
@@ -209,16 +209,25 @@ Antes de refactorizar, resuelve el bloqueo:
 1. Verifica la hipotesis del reporte contra el issue: decide si el defecto esta en el test o en el codigo de produccion.
 2. Si esta en produccion, implementalo.
 3. Solo modificas o retiras un test bloqueado en uno de estos casos: (a) afirma el comportamiento que el issue cambia o retira; (b) exige algo imposible por una decision explicita del issue o de un ADR; (c) tiene un error propio que no depende de la implementacion (fixture, ruta o preparacion equivocados). Preserva su intencion y nunca debilites una asercion para que pase. Si lo retiras, declaralo como dice la regla 3 de abajo.
-4. Agrega a ${BLOCKAGE_REPORT} una seccion "## Resolucion del reviewer" con cada test que tocaste, el caso que aplicaste y por que. Si no puedes resolverlo, deja ahi tu diagnostico: la corrida aborta sin PR.
+4. Agrega a ${BLOCKAGE_REPORT} una seccion "## Resolucion del reviewer" con cada test que tocaste, el caso que aplicaste y por que. Si no puedes resolverlo, deja ahi tu diagnostico: la corrida termina como PR draft con el label bloqueado (MEF-ADR-0060).
 `
   const withContext = substitute(template, '$ISSUE_CONTEXT', input.issueContext)
   const withDiff = substitute(substitute(withContext, '$DIFF_STAT', input.diffStat), '$DIFF_NAME_STATUS', input.diffNameStatus)
-  return substitute(withDiff, '$BLOCKAGE_BLOCK', blockage)
+  const helpers =
+    input.helpers.length === 0
+      ? ''
+      : `
+HELPERS Y FIXTURES DE TEST MODIFICADOS POR EL IMPLEMENTER (MEF-ADR-0060 decision 4):
+${input.helpers.map((file) => `- ${file}`).join('\n')}
+Auditalos antes de refactorizar: no deben debilitar ninguna asercion ni cambiar lo que un test verifica. Si lo hacen, corrigelos y explicalo en tu resumen.
+`
+  return substitute(substitute(withDiff, '$HELPERS_BLOCK', helpers), '$BLOCKAGE_BLOCK', blockage)
 }
 
 export interface TddCorrectionPromptInput {
   projectName: string
   issue: string
+  issueContext: string
   timeout: string
   role: string
   stage: string
@@ -227,8 +236,40 @@ export interface TddCorrectionPromptInput {
   task: string
 }
 
-export function tddCorrectionPrompt(_input: TddCorrectionPromptInput): string {
-  throw new Error('no implementado')
+/** Resumen de cada rol: un turno correctivo del stage final lo escribe el reviewer en el suyo. */
+const SUMMARY_STAGE: Readonly<Record<string, string>> = { 'test-writer': '1', implementer: '2', reviewer: '3' }
+
+/** Turno correctivo de un gate (MEF-ADR-0060 decision 1): el agente del stage recibe la evidencia. */
+export function tddCorrectionPrompt(input: TddCorrectionPromptInput): string {
+  const template = `Estas en el directorio raiz del repo de Mefisto (${input.projectName}). Eres el ${input.role} del pipeline interno TDD (MEF-ADR-0059).
+
+Contexto del issue:
+
+$ISSUE_CONTEXT
+
+TURNO CORRECTIVO (MEF-ADR-0060): el gate "${input.gate}" fallo al cerrar el stage ${input.stage}. Es tu unico intento para este gate: si persiste, la corrida sigue la escalera de MEF-ADR-0060 (bloqueo al reviewer o PR draft con el label bloqueado).
+
+Evidencia del gate:
+
+$EVIDENCE
+
+Tu tarea: ${input.task}
+
+REGLAS DEL TURNO:
+1. Corrige solo lo que la evidencia senala; no rehagas el resto del stage.
+2. Respeta las reglas de tu stage: el test-writer no implementa, el implementer no toca archivos de test (*.test.mts, *.test.ts) y el reviewer nunca debilita una asercion.
+3. Haz commit de tu correccion con un mensaje descriptivo en espanol.
+
+${SCOPE_BLOCK}
+
+${executionBlock()}
+
+${economyBlock(input.timeout, 'Corre solo los archivos de test que nombra la evidencia (node --test <archivos>).')}
+
+${NEUTRALITY_RUNTIME_BLOCK}
+
+Al terminar, agrega a .mefisto/pipeline/summaries/stage-${SUMMARY_STAGE[input.role] ?? input.stage}-${input.role}.md una seccion "## Turno correctivo: ${input.gate}" con lo que cambiaste y por que.`
+  return substitute(substitute(template, '$ISSUE_CONTEXT', input.issueContext), '$EVIDENCE', input.evidence.replace(/\n+$/, ''))
 }
 
 export interface TddRedAmendmentPromptInput {
@@ -240,8 +281,44 @@ export interface TddRedAmendmentPromptInput {
   failing: string
 }
 
-export function tddRedAmendmentPrompt(_input: TddRedAmendmentPromptInput): string {
-  throw new Error('no implementado')
+/** Enmienda del rojo (MEF-ADR-0060 decision 3): el bloqueo del stage 2 vuelve al autor de los tests. */
+export function tddRedAmendmentPrompt(input: TddRedAmendmentPromptInput): string {
+  const template = `Estas en el directorio raiz del repo de Mefisto (${input.projectName}). Eres el test-writer del pipeline interno TDD (MEF-ADR-0059).
+
+Contexto del issue:
+
+$ISSUE_CONTEXT
+
+ENMIENDA DEL ROJO (MEF-ADR-0060): el implementer no logro el verde dirigido y el bloqueo vuelve a ti, autor de la especificacion, antes de llegar al reviewer.
+
+Reporte de bloqueo (${BLOCKAGE_REPORT}):
+
+$REPORT
+
+Tests en rojo:
+$FAILING
+
+Tu tarea: decide test por test si el defecto esta en el test o en la implementacion.
+
+REGLAS DE LA ENMIENDA:
+1. Corrige un test cuando (a) afirma el comportamiento que el issue cambia o retira, aunque existiera antes de esta corrida; (b) exige algo imposible por una decision explicita del issue o de un ADR; o (c) tiene un error propio que no depende de la implementacion (fixture, ruta, preparacion o valor esperado equivocados). Preserva la intencion del criterio de aceptacion y nunca debilites una asercion para que pase.
+2. Si el test es correcto y el defecto esta en la implementacion, no lo toques: explicalo en tu resumen y el reviewer lo resolvera.
+3. Solo tocas tests, helpers y fixtures de test. NUNCA codigo de produccion: el pipeline revierte lo que cambies fuera de las carpetas de test.
+4. Haz commit con el mensaje 'test(#${input.issue}): enmienda del rojo'.
+
+${TEST_FOLDERS_BLOCK}
+
+${SCOPE_BLOCK}
+
+${executionBlock()}
+
+${economyBlock(input.timeout, 'Corre solo los archivos de test que corrijas (node --test <archivos>).')}
+
+${NEUTRALITY_RUNTIME_BLOCK}
+
+Al terminar, agrega a .mefisto/pipeline/summaries/stage-1-test-writer.md una seccion "## Enmienda del rojo" con cada test que corregiste, el caso (a, b o c) y por que, y los que dejaste como estaban.`
+  const withContext = substitute(template, '$ISSUE_CONTEXT', input.issueContext)
+  return substitute(substitute(withContext, '$REPORT', input.report.replace(/\n+$/, '')), '$FAILING', input.failing)
 }
 
 /** Un turno correctivo y su resultado, para la tabla del PR. */
@@ -282,6 +359,18 @@ const bullets = (items: readonly string[]): string => items.map((item) => `- ${i
 
 export function tddPullRequestBody(input: TddPullRequestBodyInput): string {
   const warnings: string[] = []
+  if (input.corrections.length > 0) {
+    warnings.push(
+      '### Turnos correctivos',
+      '',
+      '| Gate | Stage | Agente | Resultado |',
+      '|---|---|---|---|',
+      ...input.corrections.map((row) => `| ${row.gate} | ${row.stage} | ${row.role} | ${row.result} |`),
+      '',
+    )
+  }
+  if (input.restoredTests.length > 0) warnings.push('### Tests restaurados al commit de la fase roja', '', bullets(input.restoredTests), '')
+  if (input.helpers.length > 0) warnings.push('### Helpers y fixtures de test modificados por el implementer', '', bullets(input.helpers), '')
   if (input.reviewerTests.length > 0) warnings.push('### Tests modificados por el reviewer', '', bullets(input.reviewerTests), '')
   if (input.preexisting.length > 0) {
     warnings.push('### Rojos preexistentes en main', '', 'Fallan tambien en origin/main; no los introdujo este PR:', '', bullets(input.preexisting), '')
@@ -294,10 +383,15 @@ export function tddPullRequestBody(input: TddPullRequestBodyInput): string {
       '',
     )
   }
+  const blocked =
+    input.blocked === null
+      ? []
+      : ['## Bloqueo', '', input.blocked.replace(/\n+$/, ''), '', 'Pipeline mefisto-tdd bloqueado (MEF-ADR-0060): este PR draft requiere a un humano antes de mergearse.', '']
   return [
+    ...blocked,
     '## Resumen',
     '',
-    'Pipeline mefisto-tdd completado (MEF-ADR-0059):',
+    `Pipeline mefisto-tdd ${input.blocked === null ? 'completado' : 'detenido'} (MEF-ADR-0059):`,
     '- Test Writer: tests en rojo',
     '- Implementer: implementacion en verde',
     '- Reviewer: refactor con los tests en verde',
