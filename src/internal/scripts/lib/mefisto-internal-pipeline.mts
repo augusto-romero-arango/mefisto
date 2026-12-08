@@ -50,6 +50,7 @@ import {
 } from './mefisto-tooling-records.mts'
 import type { AgentTrack, AgentTracks, PipelineHistoryInput } from './mefisto-tooling-records.mts'
 import { mergePrompt, neutralityFixPrompt } from './mefisto-tooling-texts.mts'
+import type { CorrectionPromptInput, CorrectionRow } from './mefisto-tooling-texts.mts'
 
 const SCRIPTS_DIR = join(import.meta.dirname, '..')
 
@@ -179,10 +180,25 @@ export interface PrBodyInput {
   stages: ReadonlyMap<AgentRole, StageReport>
   /** Motivo de la degradacion, o null si la corrida se completo. */
   blocked: string | null
+  corrections: readonly CorrectionRow[]
   commits: string
   metricsTable: string
   reference: string
   issue: string
+}
+
+/** Resultado de un gate: la linea que lo registra, o la evidencia de por que falla. */
+export type Check = { ok: true; line: string } | { ok: false; evidence: string }
+
+/** Un turno correctivo: el gate (clave en logs y metricas), su nombre en el PR y quien lo corre. */
+export interface CorrectionTurn {
+  gate: string
+  label: string
+  stage: string
+  role: AgentRole
+  task: string
+  /** Prompt propio del gate; sin el, el de `correctionPrompt` del pipeline. */
+  prompt?: (evidence: string) => string
 }
 
 /** Lo que el motor ofrece al cuerpo de los stages. */
@@ -213,7 +229,6 @@ export interface StageContext {
   /** `deps.run` con el directorio y el entorno del pipeline. */
   run: (command: string, args: string[]) => ReturnType<Run>
   runAgent: (stage: string, agent: string, prompt: string) => Promise<ToolingAgentOutcome>
-  scopeViolated: () => boolean
   runNeutralityGate: (stage: string, role: AgentRole) => Promise<void>
   autoCommit: (phase: string, message: string) => void
   /** Termina la corrida publicando lo hecho como PR draft `bloqueado` con `reason` (MEF-ADR-0060). */
@@ -223,6 +238,18 @@ export interface StageContext {
    * false sin correr nada si el gate ya uso el suyo o la corrida agoto los suyos.
    */
   runCorrection: (gate: string, stage: string, role: AgentRole, prompt: string) => Promise<boolean>
+  /**
+   * Un gate con su turno correctivo (MEF-ADR-0060 decision 1): si `check` falla, el agente recibe
+   * la evidencia y el gate se re-evalua una vez. Devuelve el ultimo resultado; la fila del PR la
+   * anota el motor.
+   */
+  corrected: (turn: CorrectionTurn, check: () => Check | Promise<Check>, afterCorrection?: () => void) => Promise<Check>
+  /** Anota un turno correctivo que el pipeline evaluo por su cuenta. */
+  recordCorrection: (row: CorrectionRow) => void
+  /** Revierte `paths` a como estaban en `sha` (o los borra si no existian) y hace commit. */
+  restorePaths: (sha: string, paths: readonly string[], message: string) => void
+  /** Scope de Mefisto al cierre de un stage: revierte lo que cae fuera y da un turno correctivo; si persiste, degrada. */
+  scopeGate: (stage: string, role: AgentRole) => Promise<void>
   /** Cierra el stage de `role`: duracion, metricas, espera y status `<stage>-<role>` en passed. */
   finishStage: (stage: string, role: AgentRole, outcome: ToolingAgentOutcome) => void
   resumeCommand: (stage: string) => string
@@ -239,6 +266,8 @@ export interface InternalPipelineSpec {
   stages: (ctx: StageContext) => Promise<void>
   /** Gates tras el sync con main y antes del PR. */
   beforePublish?: (ctx: StageContext) => Promise<void>
+  /** Prompt del turno correctivo de un gate (MEF-ADR-0060). */
+  correctionPrompt: (input: CorrectionPromptInput) => string
   prBody: (input: PrBodyInput) => string
 }
 
@@ -625,6 +654,7 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
       log.log(`Snapshot: ${snapshot}`)
     }
 
+    let turnHead = snapshot
     const launchRunner =
       deps.launchRunner ??
       runnerProcess({
@@ -655,7 +685,12 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
       env,
       log,
       out,
-      abort,
+      // Un fallo terminal de agente descarta el trabajo del turno y degrada (MEF-ADR-0060 decision 7).
+      abort: (message: string): never => {
+        deps.run('git', ['-C', worktree, 'reset', '--hard', turnHead], { cwd, env: childEnv })
+        deps.run('git', ['-C', worktree, 'clean', '-fd'], { cwd, env: childEnv })
+        throw new PipelineBlocked(message)
+      },
       onStart: (stage, agent) => {
         const track = trackOf(agent)
         if (track !== null) track.result = 'running'
@@ -680,62 +715,50 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
     }
     const fellBackRoles = new Set<AgentRole>()
     const runAgent = async (stage: string, agent: string, prompt: string): Promise<ToolingAgentOutcome> => {
+      turnHead = worktreeGit(['rev-parse', 'HEAD'])
       const outcome = await runToolingAgent(agentContext, stage, agent, prompt)
       if (outcome.fellBack && roleKeys.has(agent)) fellBackRoles.add(agent)
       return outcome
     }
 
-    const scopeViolated = (): boolean => {
+    const scopeViolations = (): string[] => {
       const check = validateMefistoScopeChanges(worktree, snapshot, { run: deps.run })
-      if (check.violations.length === 0) return false
-      err(`${check.message.join('\n')}\n`)
-      return true
+      if (check.violations.length > 0) err(`${check.message.join('\n')}\n`)
+      return check.violations
     }
     const stageAll = (): void => void deps.run('git', ['-C', worktree, 'add', '-A'], { cwd, env: childEnv })
-    const gate = (): { passed: boolean; output: string } => {
+    const neutralityScan = (): { passed: boolean; output: string } => {
       const result = deps.run(process.execPath, [join(SCRIPTS_DIR, 'mefisto-neutrality-gate.mts'), '--root', worktree], { cwd, env: childEnv })
       return { passed: result.status === 0, output: chomp(result.stdout + result.stderr) }
     }
     const resumeCommand = (stage: string): string =>
       `  node src/internal/scripts/${spec.scriptFile} ${issue} --from-stage ${stage}${variant.length > 0 ? ` --variant ${variant}` : ''}`
 
-    // El gate se carga del checkout principal y escanea el worktree. Antes de abortar, el mismo rol
-    // tiene un unico intento de corregir la fuga.
+    // El gate se carga del checkout principal y escanea el worktree; el mismo rol tiene su turno
+    // correctivo antes de degradar (MEF-ADR-0060).
     const runNeutralityGate = async (stage: string, role: AgentRole): Promise<void> => {
-      // El gate lee lo versionado: lo nuevo del agente se registra en el indice antes de escanear.
-      stageAll()
-      let result = gate()
-      if (result.passed) {
+      const result = await corrected(
+        {
+          gate: 'neutralidad',
+          label: 'Neutralidad de runtime',
+          stage,
+          role,
+          task: 'corrige las fugas',
+          prompt: (evidence) => neutralityFixPrompt({ projectName: repo.projectName, issue, gateOutput: evidence, remedy: neutralityRemedy(evidence) }),
+        },
+        () => {
+          // El gate lee lo versionado: lo nuevo del agente se registra en el indice antes de escanear.
+          stageAll()
+          const scan = neutralityScan()
+          return scan.passed ? { ok: true, line: '' } : { ok: false, evidence: scan.output }
+        },
+      )
+      if (result.ok) {
         log.success('Gate de neutralidad: sin fugas')
         return
       }
-      const leaks = result.output.split('\n').filter((line) => /[^ \t]/.test(line)).length
-      log.warn(`${role}: ${leaks} violacion(es) de neutralidad -- intento de correccion`)
-      eventLine(`[neutralidad][fix] ${role}: ${leaks} violacion(es), intento de correccion`)
-      const prompt = neutralityFixPrompt({
-        projectName: repo.projectName,
-        issue,
-        gateOutput: result.output,
-        remedy: neutralityRemedy(result.output),
-      })
-      const started = Math.floor(now().getTime() / 1000)
-      await runAgent(`${stage}-fix`, role, prompt)
-      eventLine(`[neutralidad][fix] ${role}: ${Math.floor(now().getTime() / 1000) - started}s`)
-
-      if (scopeViolated()) {
-        abort(`Stage ${stage} fallido: el intento de correccion de neutralidad (${role}) toco archivos fuera del scope de Mefisto.`)
-      }
-      stageAll()
-      result = gate()
-      if (result.passed) {
-        log.success(`${role}: fuga de neutralidad corregida`)
-        eventLine(`[neutralidad][fix] ${role}: corregido`)
-        return
-      }
-      const remedy = neutralityRemedy(result.output)
-      eventLine(`[neutralidad][fix] ${role}: persiste`)
-      abort(
-        `El intento de correccion de neutralidad ya fallo -- la fuga persiste. Stage ${stage} fallido: el ${role} dejo fuga(s) de neutralidad de runtime (MEF-ADR-0049):\n${result.output}\n${remedy}\nCorrige las fugas en el worktree (${worktree}) y retoma con:\n${resumeCommand(stage)}`,
+      degrade(
+        `Stage ${stage}: el ${role} dejo fuga(s) de neutralidad de runtime (MEF-ADR-0049) tras su turno correctivo:\n${result.evidence}\n${neutralityRemedy(result.evidence)}`,
       )
     }
 
@@ -761,9 +784,23 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
     const degrade = (reason: string): never => {
       throw new PipelineBlocked(reason)
     }
+    const restorePaths = (sha: string, paths: readonly string[], message: string): void => {
+      for (const path of paths) {
+        if (deps.run('git', ['-C', worktree, 'cat-file', '-e', `${sha}:${path}`], { cwd, env: childEnv }).status === 0) {
+          worktreeGit(['checkout', sha, '--', path])
+        } else {
+          rmSync(join(worktree, path), { force: true })
+        }
+      }
+      // Una ruta que nunca estuvo versionada ya no existe: su `git add` falla y no importa.
+      for (const path of paths) deps.run('git', ['-C', worktree, 'add', '-A', '--', path], { cwd, env: childEnv })
+      if (deps.run('git', ['-C', worktree, 'diff', '--cached', '--quiet'], { cwd, env: childEnv }).status !== 0) logged('git', ['-C', worktree, 'commit', '-q', '-m', message])
+    }
+
+    const corrections: CorrectionRow[] = []
     const correctionsUsed = new Set<string>()
-    const runCorrection = async (gate: string, stage: string, role: AgentRole, prompt: string): Promise<boolean> => {
-      const key = `${gate}@${stage}`
+    const runCorrection = async (gateKey: string, stage: string, role: AgentRole, prompt: string): Promise<boolean> => {
+      const key = `${gateKey}@${stage}`
       if (correctionsUsed.has(key) || correctionsUsed.size >= CORRECTIONS_PER_RUN) {
         log.warn(`Sin turno correctivo disponible para ${key} (${correctionsUsed.size} de ${CORRECTIONS_PER_RUN} usados)`)
         eventLine(`[correccion] ${key}: sin turno disponible`)
@@ -772,11 +809,62 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
       correctionsUsed.add(key)
       log.warn(`Turno correctivo ${correctionsUsed.size} de ${CORRECTIONS_PER_RUN}: ${key} -> ${role}`)
       eventLine(`[correccion] ${key} -> ${role}`)
-      await runAgent(`${stage}-fix-${gate}`, role, prompt)
-      if (scopeViolated()) degrade(`El turno correctivo de ${key} (${role}) toco archivos fuera del scope de Mefisto.`)
-      await runNeutralityGate(stage, role)
-      autoCommit(role, `${spec.name}(#${issue}): turno correctivo de ${gate} (stage ${stage})`)
+      await runAgent(`${stage}-fix-${gateKey}`, role, prompt)
+      const outside = scopeViolations()
+      if (outside.length > 0) {
+        restorePaths(snapshot, outside, `${spec.name}(#${issue}): revertir rutas fuera del scope`)
+        degrade(`El turno correctivo de ${key} (${role}) toco archivos fuera del scope de Mefisto (revertidos):\n${outside.map((path) => `  - ${path}`).join('\n')}`)
+      }
+      // El turno de neutralidad lo re-evalua su propio gate.
+      if (gateKey !== 'neutralidad') await runNeutralityGate(stage, role)
+      autoCommit(role, `${spec.name}(#${issue}): turno correctivo de ${gateKey} (stage ${stage})`)
       return true
+    }
+    const corrected = async (turn: CorrectionTurn, check: () => Check | Promise<Check>, afterCorrection: () => void = () => {}): Promise<Check> => {
+      const first = await check()
+      if (first.ok) return first
+      const prompt =
+        turn.prompt?.(first.evidence) ??
+        spec.correctionPrompt({
+          projectName: repo.projectName,
+          issue,
+          issueContext,
+          timeout: timeoutOf(turn.role),
+          role: turn.role,
+          stage: turn.stage,
+          gate: turn.label,
+          evidence: first.evidence,
+          task: turn.task,
+        })
+      if (!(await runCorrection(turn.gate, turn.stage, turn.role, prompt))) {
+        return {
+          ok: false,
+          evidence: `${first.evidence}\n\n(sin turno correctivo disponible: el gate ya uso el suyo o la corrida agoto los ${CORRECTIONS_PER_RUN} de MEF-ADR-0060)`,
+        }
+      }
+      afterCorrection()
+      const second = await check()
+      corrections.push({ gate: turn.label, stage: turn.stage, role: turn.role, result: second.ok ? 'corregido' : 'persiste' })
+      return second
+    }
+
+    const scopeGate = async (stage: string, role: AgentRole): Promise<void> => {
+      const result = await corrected(
+        {
+          gate: 'scope',
+          label: 'Scope',
+          stage,
+          role,
+          task: 'el pipeline ya revirtio esas rutas. Termina lo que el issue pide dentro del scope de Mefisto; si exige una ruta fuera de la allowlist, no la crees y explicalo en tu resumen (registrarla es un PR previo, MEF-ADR-0019 seccion E).',
+        },
+        () => {
+          const outside = scopeViolations()
+          if (outside.length === 0) return { ok: true, line: '' }
+          restorePaths(snapshot, outside, `${spec.name}(#${issue}): revertir rutas fuera del scope`)
+          return { ok: false, evidence: `El ${role} toco archivos fuera del scope de Mefisto; el pipeline los revirtio:\n${outside.map((path) => `  - ${path}`).join('\n')}` }
+        },
+      )
+      if (!result.ok) degrade(`Stage ${stage}: ${result.evidence}\nSi el issue necesita esas rutas, registrarlas es un PR previo (MEF-ADR-0019 seccion E).`)
     }
 
     const stageContext: StageContext = {
@@ -802,11 +890,14 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
       worktreeGit,
       run: (command, args) => deps.run(command, args, { cwd, env: childEnv }),
       runAgent,
-      scopeViolated,
       runNeutralityGate,
       autoCommit,
       degrade,
       runCorrection,
+      corrected,
+      recordCorrection: (row) => void corrections.push(row),
+      restorePaths,
+      scopeGate,
       finishStage,
       resumeCommand,
     }
@@ -814,15 +905,25 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
     // --- Gate de fragmentos de changelog.d/ y sincronizacion con main ---
     const syncAndGate = async (): Promise<void> => {
       log.header('Verificando fragmento de CHANGELOG (changelog.d/)')
-      if (changelogFragmentAdded(worktree, snapshot, { run: deps.run })) {
-        log.success('El PR anota su cambio como fragmento en changelog.d/')
-      } else if (!changesRequireChangelog(worktree, snapshot, { run: deps.run })) {
-        log.success('Cambio exento (solo bitacora/gobierno no notable): no se exige fragmento')
-      } else {
-        abort(
-          `Cambio notable sin fragmento en changelog.d/.\nEl writer debio crear 'changelog.d/${issue}.<categoria>.md' (added/changed/fixed/removed)\n-- ver changelog.d/README.md para el formato. NUNCA se edita CHANGELOG.md directamente.\nCrea el fragmento en el worktree (${worktree}) y retoma con:\n${resumeCommand(String(stageCount))}`,
-        )
-      }
+      const changelog = await corrected(
+        {
+          gate: 'changelog',
+          label: 'Fragmento de changelog',
+          stage: 'final',
+          role: spec.mergeRole,
+          task: `crea el fragmento changelog.d/${issue}.<categoria>.md (added, changed, fixed o removed; ver changelog.d/README.md). NUNCA edites CHANGELOG.md.`,
+        },
+        () => {
+          if (changelogFragmentAdded(worktree, snapshot, { run: deps.run })) return { ok: true, line: 'El PR anota su cambio como fragmento en changelog.d/' }
+          if (!changesRequireChangelog(worktree, snapshot, { run: deps.run })) return { ok: true, line: 'Cambio exento (solo bitacora/gobierno no notable): no se exige fragmento' }
+          return {
+            ok: false,
+            evidence: `Cambio notable sin fragmento en changelog.d/.\nFalta 'changelog.d/${issue}.<categoria>.md' (added/changed/fixed/removed) -- ver changelog.d/README.md para el formato. NUNCA se edita CHANGELOG.md directamente.`,
+          }
+        },
+      )
+      if (changelog.ok) log.success(changelog.line)
+      else degrade(changelog.evidence)
 
       log.header('Sincronizando con main')
       log.log('Actualizando main desde origin...')
@@ -841,7 +942,10 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
       const conflictFiles = worktreeGit(['diff', '--name-only', '--diff-filter=U'])
       await runAgent('merge', spec.mergeRole, mergePrompt(conflictFiles))
       const remaining = chomp(deps.run('git', ['-C', worktree, 'diff', '--name-only', '--diff-filter=U'], { cwd, env: childEnv }).stdout)
-      if (remaining.length > 0) abort(`Aun quedan conflictos: ${remaining}. Revisa manualmente: cd ${worktree}`)
+      if (remaining.length > 0) {
+        deps.run('git', ['-C', worktree, 'merge', '--abort'], { cwd, env: childEnv })
+        degrade(`El sync con main dejo conflictos sin resolver; el PR se publica sin el sync:\n${remaining}`)
+      }
       log.success('Conflictos resueltos')
     }
 
@@ -890,7 +994,7 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
             return [role.key, { seconds: (trackOf(role.key) as AgentTrack).duration, holdSeconds: hold.seconds, resumed: hold.resumed, summary }]
           }),
         )
-        const body = spec.prBody({ stages, blocked, commits, metricsTable, reference, issue })
+        const body = spec.prBody({ stages, blocked, corrections, commits, metricsTable, reference, issue })
         const draft = blocked === null ? [] : ['--draft', '--label', 'bloqueado']
         const created = deps.run('gh', ['pr', 'create', '--title', issueTitle, '--body', body, '--base', 'main', '--head', branch, ...draft], {
           cwd,
@@ -923,15 +1027,17 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
         appendText(join(run.pipelineDir, 'pipeline-history.jsonl'), pipelineBlockedHistoryLine({ ...historyInput(), stage, error: run.error, pr: prUrl }))
       }
 
-      // --- Limpieza ---
-      log.header('Cleanup')
-      log.log('Eliminando worktree...')
-      deps.run('git', ['-C', worktree, 'checkout', '--', '.claude/'], { cwd: repoRoot, env: childEnv })
-      if (deps.runLogged('git', ['-C', repoRoot, 'worktree', 'remove', '--force', worktree], run.logFile, { cwd: repoRoot, env: childEnv }) !== 0) {
-        log.warn(`No se pudo eliminar el worktree. Eliminalo manualmente: git worktree remove --force ${worktree}`)
+      // --- Limpieza; una corrida bloqueada conserva su worktree para retomarla ---
+      if (blocked === null) {
+        log.header('Cleanup')
+        log.log('Eliminando worktree...')
+        deps.run('git', ['-C', worktree, 'checkout', '--', '.claude/'], { cwd: repoRoot, env: childEnv })
+        if (deps.runLogged('git', ['-C', repoRoot, 'worktree', 'remove', '--force', worktree], run.logFile, { cwd: repoRoot, env: childEnv }) !== 0) {
+          log.warn(`No se pudo eliminar el worktree. Eliminalo manualmente: git worktree remove --force ${worktree}`)
+        }
+        run.worktree = ''
+        log.success('Worktree eliminado')
       }
-      run.worktree = ''
-      log.success('Worktree eliminado')
 
       const totalCommits = commits.length === 0 ? 0 : commits.split('\n').length
       const title = `${spec.name}${variant.length > 0 ? ` (variante '${variant}')` : ''}`
@@ -943,8 +1049,10 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
         out(`  Commits: ${totalCommits}\n`)
         out(`  Rama:    ${branch}${prUrl.length === 0 ? ' (sin publicar)' : ''}\n`)
         if (prUrl.length > 0) out(`  PR:      ${prUrl} (draft, label bloqueado)\n`)
+        out(`  Worktree: ${worktree}\n`)
         out(`  Log:     ${run.logFile}\n`)
         out('\n')
+        err(`! BLOQUEADO (MEF-ADR-0060): ${blocked}\nEl worktree queda en: ${worktree}\n`)
         return BLOCKED_EXIT
       }
       if (variant.length > 0) {
@@ -990,7 +1098,7 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
     }
 
     await blockable(() => spec.stages(stageContext))
-    if (blocked === null) await syncAndGate()
+    await blockable(syncAndGate)
     await blockable(async () => {
       if (spec.beforePublish !== undefined) await spec.beforePublish(stageContext)
     })

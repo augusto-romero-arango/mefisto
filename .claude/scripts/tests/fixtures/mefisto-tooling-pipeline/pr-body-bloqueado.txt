@@ -1,0 +1,48 @@
+## Bloqueo
+
+Stage 1: El writer toco codigo ejecutable y /mefisto-tooling solo acepta cambios no ejecutables; el pipeline lo revirtio:
+  - scripts/ci.mts
+El cambio requiere /mefisto-implement: etiqueta el issue con tipo:feature o tipo:refactor.
+
+Pipeline mefisto-tooling bloqueado (MEF-ADR-0060): este PR draft requiere a un humano antes de mergearse.
+
+## Resumen
+
+Pipeline mefisto-tooling detenido:
+- Writer: implementacion de la tarea
+- Reviewer: revision de calidad
+
+### Turnos correctivos
+
+| Gate | Stage | Agente | Resultado |
+|---|---|---|---|
+| Solo no ejecutable | 1 | writer | persiste |
+
+## Decisiones del pipeline
+
+<details>
+<summary>Writer -- 2m 5s</summary>
+
+## Implementado
+
+- Script `ci.sh` con $VARIABLES sin expandir.
+
+</details>
+
+<details>
+<summary>Reviewer -- 0m 0s</summary>
+
+_(El agente no genero resumen)_
+
+</details>
+
+## Commits
+
+89abcde mefisto-tooling(#42): revision y correcciones
+0123456 mefisto-tooling(#42): implementacion
+
+## Metricas de la corrida
+
+| tabla |
+
+Closes #42

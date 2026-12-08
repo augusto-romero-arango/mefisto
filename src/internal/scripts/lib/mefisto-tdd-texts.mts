@@ -2,8 +2,10 @@
 // reviewer, y el cuerpo del PR. Son doctrina: los fija byte a byte `fixtures/mefisto-tdd-pipeline/`.
 
 import { formatMinutes } from '../../../../scripts/lib/pipeline/pipeline-pr.mts'
-import { holdNote, NEUTRALITY_RUNTIME_BLOCK } from './mefisto-tooling-texts.mts'
-import type { StageSummary } from './mefisto-tooling-texts.mts'
+import { blockedSection, correctionsSection, holdNote, NEUTRALITY_RUNTIME_BLOCK } from './mefisto-tooling-texts.mts'
+import type { CorrectionRow, StageSummary } from './mefisto-tooling-texts.mts'
+
+export type { CorrectionRow } from './mefisto-tooling-texts.mts'
 
 /** Senales que los agentes dejan en el worktree (ignoradas por git). */
 export const NO_RED_SIGNAL = '.mefisto/pipeline/no-red-signal.md'
@@ -52,7 +54,7 @@ export function tddStage1Prompt(input: TddStage1PromptInput): string {
   const refactorRule = input.isRefactor
     ? `
 REFACTOR (label tipo:refactor):
-Si el comportamiento que el issue preserva ya esta cubierto, o lo cubres con tests de caracterizacion que pasan sobre el codigo actual, no hace falta rojo: escribe ${NO_RED_SIGNAL} con una linea por test de caracterizacion y por que pasa en verde. Sin esa senal, un stage todo en verde aborta la corrida.
+Si el comportamiento que el issue preserva ya esta cubierto, o lo cubres con tests de caracterizacion que pasan sobre el codigo actual, no hace falta rojo: escribe ${NO_RED_SIGNAL} con una linea por test de caracterizacion y por que pasa en verde. Sin esa senal, un stage todo en verde te devuelve un turno correctivo y, si persiste, la corrida termina como PR draft bloqueado.
 `
     : ''
   const template = `Estas en el directorio raiz del repo de Mefisto (${input.projectName}). Eres el test-writer de la fase roja del pipeline interno TDD (MEF-ADR-0059).
@@ -65,7 +67,7 @@ Tu tarea: escribe los tests que especifican lo que pide el issue, a partir de su
 
 REGLAS DE LA FASE ROJA:
 1. Cada criterio de aceptacion queda cubierto por al menos un test.
-2. Cada test nuevo falla por una asercion o por un stub que lanza, NUNCA porque el archivo de test no carga: un import a un modulo o a un export que no existe aborta la corrida (gate rojo).
+2. Cada test nuevo falla por una asercion o por un stub que lanza, NUNCA porque el archivo de test no carga: un import a un modulo o a un export que no existe no cuenta como rojo y el gate te devuelve el stage.
 3. Antes de escribir, busca los tests existentes que importan los modulos del issue. Si uno afirma el comportamiento que el issue cambia o retira, actualizalo en esta fase para que especifique lo nuevo: es parte de la especificacion, y el implementer no puede tocar tests.
 4. Si el test necesita una funcion que no existe, crea en produccion el stub con su firma tipada definitiva y cuerpo 'throw new Error('no implementado')'. Nada mas en produccion.
 5. El typecheck (tsc -p src/internal/tsconfig.json) debe pasar al cerrar: los stubs llevan tipos completos.
@@ -181,7 +183,7 @@ Tu tarea: revisa la calidad de los cambios y refactoriza con los tests en verde 
 REGLAS DE LA FASE DE REFACTOR:
 1. Verifica que los cambios cumplen el issue y las convenciones del repo (AGENTS.md, ADRs, docs/desarrollo-del-plugin.md).
 2. Corrige directamente lo que encuentres: nombres, duplicacion, comentarios (Skill code-comments), coherencia entre el lado publicado y el interno.
-3. Los tests solo se tocan para corregir un defecto real del test (nombre que miente, asercion debil, duplicado). Cada test que modifiques se lista en el PR. Si retiras tests, declara cuantos en ${REFACTOR_SIGNAL} con la linea REMOVED_TESTS=<n> y explica por que en tu resumen: un gate aborta si el numero de tests del issue baja mas que lo declarado.
+3. Los tests solo se tocan para corregir un defecto real del test (nombre que miente, asercion debil, duplicado). Cada test que modifiques se lista en el PR. Si retiras tests, declara cuantos en ${REFACTOR_SIGNAL} con la linea REMOVED_TESTS=<n> y explica por que en tu resumen: un gate te devuelve el stage si el numero de tests del issue baja mas que lo declarado.
 4. El typecheck y los tests del issue deben quedar en verde. Haz commit de tus correcciones con mensajes descriptivos.
 5. Verifica que el diff no introduce los literales del bloque NEUTRALIDAD DE RUNTIME; si aparecen, reformulalos tu mismo.
 
@@ -321,14 +323,6 @@ Al terminar, agrega a .mefisto/pipeline/summaries/stage-1-test-writer.md una sec
   return substitute(substitute(withContext, '$REPORT', input.report.replace(/\n+$/, '')), '$FAILING', input.failing)
 }
 
-/** Un turno correctivo y su resultado, para la tabla del PR. */
-export interface CorrectionRow {
-  gate: string
-  stage: string
-  role: string
-  result: 'corregido' | 'persiste'
-}
-
 export interface TddPullRequestBodyInput {
   testWriter: StageSummary
   implementer: StageSummary
@@ -359,16 +353,7 @@ const bullets = (items: readonly string[]): string => items.map((item) => `- ${i
 
 export function tddPullRequestBody(input: TddPullRequestBodyInput): string {
   const warnings: string[] = []
-  if (input.corrections.length > 0) {
-    warnings.push(
-      '### Turnos correctivos',
-      '',
-      '| Gate | Stage | Agente | Resultado |',
-      '|---|---|---|---|',
-      ...input.corrections.map((row) => `| ${row.gate} | ${row.stage} | ${row.role} | ${row.result} |`),
-      '',
-    )
-  }
+  warnings.push(...correctionsSection(input.corrections))
   if (input.restoredTests.length > 0) warnings.push('### Tests restaurados al commit de la fase roja', '', bullets(input.restoredTests), '')
   if (input.helpers.length > 0) warnings.push('### Helpers y fixtures de test modificados por el implementer', '', bullets(input.helpers), '')
   if (input.reviewerTests.length > 0) warnings.push('### Tests modificados por el reviewer', '', bullets(input.reviewerTests), '')
@@ -383,12 +368,8 @@ export function tddPullRequestBody(input: TddPullRequestBodyInput): string {
       '',
     )
   }
-  const blocked =
-    input.blocked === null
-      ? []
-      : ['## Bloqueo', '', input.blocked.replace(/\n+$/, ''), '', 'Pipeline mefisto-tdd bloqueado (MEF-ADR-0060): este PR draft requiere a un humano antes de mergearse.', '']
   return [
-    ...blocked,
+    ...blockedSection('mefisto-tdd', input.blocked),
     '## Resumen',
     '',
     `Pipeline mefisto-tdd ${input.blocked === null ? 'completado' : 'detenido'} (MEF-ADR-0059):`,

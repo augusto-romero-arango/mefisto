@@ -14,6 +14,7 @@ import { stripAnsi } from '../../../scripts/lib/pipeline/pipeline-log.mts'
 import { isolateGitConfig, newRepo, writeFiles } from '../../../scripts/tests/field-note-sandbox.mts'
 import type { GuionStep } from '../../../scripts/tests/fixtures/tooling-pipeline/runtime-guion.mts'
 import { runnerDouble } from '../../../scripts/tests/tooling-pipeline-sandbox.mts'
+import { BLOCKED_EXIT } from '../../../src/internal/scripts/lib/mefisto-internal-pipeline.mts'
 import { resolveStageEffort } from '../../../src/internal/scripts/mefisto-tooling-pipeline.mts'
 import {
   REPO_ROOT,
@@ -61,6 +62,33 @@ const statusFile = (repo: Mefisto, name = 'pipeline-status-mefisto-tooling-42.js
 const logs = (repo: Mefisto, pattern: RegExp): string[] => filesMatching(join(repo.stateDir, 'logs'), pattern)
 const lastLine = (file: string): Record<string, unknown> =>
   JSON.parse(readFileSync(file, 'utf8').trimEnd().split('\n').at(-1) ?? '{}') as Record<string, unknown>
+
+/** Corrida degradada (MEF-ADR-0060): sale con BLOCKED_EXIT y su historial queda `blocked`. */
+function assertBlocked(run: PipelineRun, repo: Mefisto, reason: RegExp): void {
+  assert.equal(run.code, BLOCKED_EXIT, run.out + run.err)
+  assert.match(errText(run), new RegExp(`^! BLOQUEADO \\(MEF-ADR-0060\\): ${reason.source}`, 'm'))
+  assert.equal(history(repo).at(-1)?.state, 'blocked')
+}
+
+/** PR draft con el label bloqueado y su cuerpo. */
+function draftPr(run: PipelineRun): string {
+  const [args = []] = ghCalls(run, 'pr', 'create')
+  assert.ok(args.includes('--draft'), `PR sin --draft: ${args.join(' ')}`)
+  assert.equal(flag(args, '--label'), 'bloqueado')
+  return flag(args, '--body')
+}
+
+/** Filas de la tabla de turnos correctivos del PR creado. */
+function corrections(run: PipelineRun): string[] {
+  const lines = flag(ghCalls(run, 'pr', 'create')[0] ?? [], '--body').split('\n')
+  const at = lines.indexOf('### Turnos correctivos')
+  if (at === -1) return []
+  const rows = lines.slice(at + 4)
+  return rows.slice(0, rows.findIndex((line) => !line.startsWith('|')))
+}
+
+/** Archivos de la rama que el pipeline empujo. */
+const pushedFiles = (repo: Mefisto, branch = BRANCH): string[] => git(repo.bare, 'ls-tree', '-r', '--name-only', branch).split('\n')
 
 /** Con el runner en proceso: mismo pipeline, sin lanzar procesos de agente. */
 function runDouble(repo: Mefisto, argv: string[], steps: GuionStep[], options: RunOptions = {}): Promise<PipelineRun> {
@@ -343,6 +371,15 @@ describe('camino feliz con el runner real', () => {
 })
 
 describe('fallo terminal del writer con el runner real', () => {
+  test('con commits previos descarta el turno fallido y publica el PR draft bloqueado', async () => {
+    const repo = mefisto()
+    const run = await runDouble(repo, ['42'], [WRITER, { files: { 'docs/basura.md': 'a medias\n' }, status: 'failed' }])
+    assertBlocked(run, repo, /reviewer fallo \(CLI_ERROR \(exit 3\)\)/)
+    assert.match(draftPr(run), /^## Bloqueo\n\nreviewer fallo \(CLI_ERROR/)
+    assert.equal(pushedFiles(repo).includes('docs/basura.md'), false, 'el trabajo del turno fallido no viaja')
+    assert.ok(pushedFiles(repo).includes('changelog.d/42.added.md'))
+  })
+
   let repo: Mefisto
   let run: PipelineRun
 
@@ -351,18 +388,18 @@ describe('fallo terminal del writer con el runner real', () => {
     run = await runMefistoTooling(repo, ['42'], { guion: [{ status: 'failed' }] })
   })
 
-  test('aborta en Stage 1 sin crear PR ni lanzar al reviewer', () => {
-    assert.equal(run.code, 1)
+  test('sin commits previos se bloquea en Stage 1 sin PR y sin lanzar al reviewer (MEF-ADR-0060 decision 7)', () => {
+    assertBlocked(run, repo, /writer fallo \(CLI_ERROR \(exit 3\)\)\. Log completo: .*mefisto-tooling-stage-1-writer-\d{8}-\d{6}-issue-42\.log/)
     assert.deepEqual(ghCalls(run, 'pr', 'create'), [])
     assert.equal(logs(repo, /stage-2-reviewer/).length, 0)
-    assert.match(errText(run), /^x ERROR: writer fallo \(CLI_ERROR \(exit 3\)\)\. Log completo: .*mefisto-tooling-stage-1-writer-\d{8}-\d{6}-issue-42\.log\n/)
     assert.match(errText(run), /\nEl worktree queda en: .*worktree-mefisto-issue-42-agregar-script-de-ci\n$/)
     assert.match(out(run), /\n-- Ultimas lineas del log de writer:\n/)
+    assert.match(out(run), /  Rama: {4}worktree-mefisto-issue-42-agregar-script-de-ci \(sin publicar\)\n/)
   })
 
-  test('el status queda failed en el stage del writer y el historial con una entrada failed', () => {
+  test('el status queda blocked en el stage del writer y el historial con una entrada blocked', () => {
     const status = readJson(statusFile(repo))
-    assert.equal(status.state, 'failed')
+    assert.equal(status.state, 'blocked')
     assert.equal(status.stage, '1-writer')
     const agents = status.agents as Record<string, Record<string, unknown>>
     assert.equal(typeof agents.writer?.duration, 'number')
@@ -371,7 +408,7 @@ describe('fallo terminal del writer con el runner real', () => {
     const entries = history(repo)
     assert.deepEqual(
       entries.map((entry) => entry.state),
-      ['failed'],
+      ['blocked'],
     )
     const [entry = {}] = entries
     assert.equal(entry.stage, '1-writer')
@@ -393,7 +430,7 @@ describe('textos con barras y comillas en el status y el historial', () => {
     const title = 'Usar "C:\\ruta\\nueva" en el log'
     const gh = fakeGh({ issue: { number: 42, title, body: 'b', state: 'OPEN' } })
     const run = await runDouble(repo, ['42'], [{ status: 'failed' }], { gh })
-    assert.equal(run.code, 1)
+    assert.equal(run.code, BLOCKED_EXIT)
     const [status = ''] = filesMatching(repo.stateDir, /^pipeline-status-mefisto-tooling-42\.json$/)
     assert.equal(readJson(status).title, title)
     assert.match(String(readJson(status).last_error), /^writer fallo \(CLI_ERROR \(exit 3\)\)\. Log completo: /)
@@ -567,40 +604,33 @@ describe('effort de cada agente desde su fuente neutral', () => {
 })
 
 describe('gate de neutralidad de runtime', () => {
-  test('una fuga que persiste tras el intento de correccion aborta Stage 1 con el remedio y la retoma', async () => {
+  test('una fuga que persiste tras el turno correctivo degrada a PR draft con el remedio, sin reviewer', async () => {
     const repo = mefisto()
     const leak = { 'src/internal/agents/fx-leak.md': LEAK }
     const steps: GuionStep[] = [{ files: { ...WRITER.files, ...leak }, commit: 'writer con fuga' }, { files: leak }]
     const run = await runDouble(repo, ['42'], steps)
-    assert.equal(run.code, 1)
+    assertBlocked(run, repo, /Stage 1: el writer dejo fuga\(s\) de neutralidad de runtime \(MEF-ADR-0049\) tras su turno correctivo:\n/)
     assert.match(errText(run), /src\/internal\/agents\/fx-leak\.md:\d+: R1\n/)
     assert.match(errText(run), /\nR1: reformula la mencion/)
     assert.doesNotMatch(errText(run), /adapters-check:/)
-    assert.ok(errText(run).includes('\n  node src/internal/scripts/mefisto-tooling-pipeline.mts 42 --from-stage 1\n'))
-    assert.match(errText(run), /^x ERROR: El intento de correccion de neutralidad ya fallo -- la fuga persiste\. Stage 1 fallido: el writer dejo fuga\(s\)/)
-    assert.deepEqual(ghCalls(run, 'pr', 'create'), [])
-    assert.equal(readJson(statusFile(repo)).state, 'failed')
-    assert.deepEqual(
-      history(repo).map((entry) => entry.state),
-      ['failed'],
-    )
-    assert.equal(filesMatching(join(repo.stateDir, 'prompts'), /\.prompt\.md$/).length, 2, 'writer e intento, sin reviewer')
-    assert.match(eventsLog(repo), /\] \[neutralidad\]\[fix\] writer: 1 violacion\(es\), intento de correccion\n/)
-    assert.match(eventsLog(repo), /\] \[neutralidad\]\[fix\] writer: persiste\n/)
-    assert.match(out(run), /^! writer: 1 violacion\(es\) de neutralidad -- intento de correccion$/m)
+    assert.match(draftPr(run), /^## Bloqueo\n\nStage 1: el writer dejo fuga/)
+    assert.deepEqual(corrections(run), ['| Neutralidad de runtime | 1 | writer | persiste |'])
+    assert.equal(filesMatching(join(repo.stateDir, 'prompts'), /\.prompt\.md$/).length, 2, 'writer y turno correctivo, sin reviewer')
+    assert.match(eventsLog(repo), /\] \[correccion\] neutralidad@1 -> writer\n/)
+    assert.match(out(run), /^! Turno correctivo 1 de 3: neutralidad@1 -> writer$/m)
   })
 
-  test('el intento de correccion recibe la salida del gate y su remedio', async () => {
+  test('el turno correctivo recibe la salida del gate y su remedio', async () => {
     const repo = mefisto()
     const leak = { 'src/internal/agents/fx-leak.md': LEAK }
     await runDouble(repo, ['42'], [{ files: { ...WRITER.files, ...leak }, commit: 'writer con fuga' }, { files: leak }])
-    const [fix = ''] = filesMatching(join(repo.stateDir, 'prompts'), /stage-1-fix-writer/)
+    const [fix = ''] = filesMatching(join(repo.stateDir, 'prompts'), /stage-1-fix-neutralidad-writer/)
     const prompt = readFileSync(fix, 'utf8')
     assert.match(prompt, /^Estas en el worktree de un stage de tooling del repo de Mefisto \(mefisto\) ya en curso \(issue #42\)\.\n/)
     assert.match(prompt, /\n\nsrc\/internal\/agents\/fx-leak\.md:\d+: R1\n\nRemedio por regla:\nR1: /)
   })
 
-  test('si el intento corrige la fuga la corrida completa, con su duracion y metricas aparte', async () => {
+  test('si el turno corrige la fuga la corrida completa, con metricas aparte y la fila en el PR', async () => {
     const repo = mefisto()
     const steps: GuionStep[] = [
       { files: { ...WRITER.files, 'src/internal/agents/fx-leak.md': LEAK }, commit: 'writer con fuga' },
@@ -615,12 +645,12 @@ describe('gate de neutralidad de runtime', () => {
     const run = await runMefistoTooling(repo, ['42'], { deps: { launchRunner: removeLeak } })
     assert.equal(run.code, 0, run.err)
     assert.equal(launch.calls.length, 3)
-    assert.match(eventsLog(repo), /\] \[neutralidad\]\[fix\] writer: \d+s\n/)
-    assert.match(eventsLog(repo), /\] \[neutralidad\]\[fix\] writer: corregido\n/)
-    assert.match(out(run), /^v writer: fuga de neutralidad corregida$/m)
-    assert.equal(filesMatching(join(repo.stateDir, 'metrics'), /-stage-1-fix-writer\.json$/).length, 1)
+    assert.match(eventsLog(repo), /\] \[correccion\] neutralidad@1 -> writer\n/)
+    assert.match(out(run), /^v Gate de neutralidad: sin fugas$/m)
+    assert.equal(filesMatching(join(repo.stateDir, 'metrics'), /-stage-1-fix-neutralidad-writer\.json$/).length, 1)
     assert.equal(filesMatching(join(repo.stateDir, 'metrics'), /-stage-1-writer\.json$/).length, 1)
-    assert.equal(ghCalls(run, 'pr', 'create').length, 1)
+    assert.deepEqual(corrections(run), ['| Neutralidad de runtime | 1 | writer | corregido |'])
+    assert.equal(ghCalls(run, 'pr', 'create')[0]?.includes('--draft'), false)
   })
 
   test('cableado: en cada stage, gate de scope, gate de neutralidad y commit de seguridad, en ese orden', () => {
@@ -632,7 +662,7 @@ describe('gate de neutralidad de runtime', () => {
       ['2', 'reviewer'],
     ]) {
       const block = source.slice(source.indexOf(`log.header('Stage ${stage}:`))
-      const scope = block.indexOf('ctx.scopeViolated()')
+      const scope = block.indexOf(`ctx.scopeGate('${stage}', '${role}')`)
       const gate = block.indexOf(`ctx.runNeutralityGate('${stage}', '${role}')`)
       const commit = block.indexOf(`ctx.autoCommit('${role}'`)
       assert.ok(scope !== -1 && scope < gate && gate < commit, `stage ${stage}: ${scope} ${gate} ${commit}`)
@@ -641,25 +671,48 @@ describe('gate de neutralidad de runtime', () => {
 })
 
 describe('gates de scope y de cambios', () => {
-  test('un writer que no deja cambios aborta nombrando su log', async () => {
+  test('un writer que no deja cambios recibe un turno correctivo y, si persiste, se bloquea sin PR', async () => {
     const repo = mefisto()
     const run = await runDouble(repo, ['42'], [{ files: { '.mefisto/pipeline/summaries/stage-1-writer.md': 'nada\n' } }])
-    assert.match(errText(run), /^x ERROR: El writer no genero ningun cambio\. Revisa el log: .*mefisto-tooling-stage-1-writer-\d{8}-\d{6}-issue-42\.log\n/)
+    assertBlocked(run, repo, /El writer no genero ningun cambio\. Revisa el log: .*mefisto-tooling-stage-1-writer-\d{8}-\d{6}-issue-42\.log\n/)
+    assert.deepEqual(ghCalls(run, 'pr', 'create'), [])
+    assert.equal(filesMatching(join(repo.stateDir, 'prompts'), /stage-1-fix-cambios-writer/).length, 1)
   })
 
-  test('un cambio fuera del scope de Mefisto aborta antes del gate de neutralidad', async () => {
+  test('si el turno correctivo deja el cambio, la corrida sigue hasta el PR', async () => {
     const repo = mefisto()
-    const run = await runDouble(repo, ['42'], [{ files: { 'infra/main.tf': 'x\n', 'docs/a.md': 'a\n' } }])
-    assert.equal(run.code, 1)
-    assert.match(errText(run), /^ERROR: cambios fuera del scope de Mefisto:\n {2}- infra\/main\.tf\n\nMefisto solo permite cambios en: /)
-    assert.match(errText(run), /\nx ERROR: Stage 1 fallido: el writer toco archivos fuera del scope de Mefisto\.\n/)
-    assert.equal(out(run).includes('Gate de neutralidad'), false)
+    const run = await runDouble(repo, ['42'], [{ files: {} }, WRITER, REVIEWER])
+    assert.equal(run.code, 0, run.err)
+    assert.deepEqual(corrections(run), ['| Sin cambios | 1 | writer | corregido |'])
   })
 
-  test('el reviewer fuera de scope aborta Stage 2', async () => {
+  test('un cambio fuera del scope se revierte, el writer recibe un turno correctivo y la corrida sigue', async () => {
+    const repo = mefisto()
+    const run = await runDouble(repo, ['42'], [{ files: { ...WRITER.files, 'infra/main.tf': 'x\n' }, commit: 'writer' }, { files: {} }, REVIEWER])
+    assert.equal(run.code, 0, run.err)
+    assert.match(errText(run), /^ERROR: cambios fuera del scope de Mefisto:\n {2}- infra\/main\.tf\n\nMefisto solo permite cambios en: /)
+    assert.equal(pushedFiles(repo).includes('infra/main.tf'), false)
+    assert.deepEqual(corrections(run), ['| Scope | 1 | writer | corregido |'])
+    const [fix = ''] = filesMatching(join(repo.stateDir, 'prompts'), /stage-1-fix-scope-writer/)
+    assert.match(readFileSync(fix, 'utf8'), /el pipeline los revirtio:\n {2}- infra\/main\.tf\n/)
+  })
+
+  test('si el turno correctivo vuelve a salir del scope, degrada a PR draft sin esas rutas', async () => {
+    const repo = mefisto()
+    const outside = { 'infra/main.tf': 'x\n' }
+    const run = await runDouble(repo, ['42'], [{ files: { ...WRITER.files, ...outside }, commit: 'writer' }, { files: outside }])
+    assertBlocked(run, repo, /El turno correctivo de scope@1 \(writer\) toco archivos fuera del scope de Mefisto \(revertidos\):\n {2}- infra\/main\.tf/)
+    draftPr(run)
+    assert.equal(pushedFiles(repo).includes('infra/main.tf'), false)
+    assert.deepEqual(logs(repo, /stage-2-reviewer/), [])
+  })
+
+  test('el reviewer fuera de scope se revierte y la corrida sigue', async () => {
     const repo = mefisto()
     const run = await runDouble(repo, ['42'], [WRITER, { files: { 'infra/main.tf': 'x\n' } }])
-    assert.match(errText(run), /x ERROR: Stage 2 fallido: el reviewer toco archivos fuera del scope de Mefisto\.\n/)
+    assert.equal(run.code, 0, run.err)
+    assert.equal(pushedFiles(repo).includes('infra/main.tf'), false)
+    assert.deepEqual(corrections(run), ['| Scope | 2 | reviewer | corregido |'])
   })
 
   test('el commit de seguridad del writer agrega cada ruta del plugin, aunque falte alguna', async () => {
@@ -672,26 +725,38 @@ describe('gates de scope y de cambios', () => {
 })
 
 describe('gate docs-only (MEF-ADR-0059)', () => {
-  test('un writer que toca codigo aborta Stage 1 nombrando las rutas y /mefisto-implement, sin neutralidad ni reviewer', async () => {
+  const CODE = { 'scripts/ci.mts': 'export {}\n', 'src/internal/githooks/pre-commit': '#!/bin/sh\n' }
+
+  test('el codigo del writer se revierte y recibe un turno correctivo; si lo respeta, la corrida sigue', async () => {
     const repo = mefisto()
-    const run = await runDouble(repo, ['42'], [
-      { files: { ...WRITER.files, 'scripts/ci.mts': 'export {}\n', 'src/internal/githooks/pre-commit': '#!/bin/sh\n' }, commit: 'codigo' },
-      REVIEWER,
-    ])
-    assert.equal(run.code, 1)
-    assert.match(
-      errText(run),
-      /x ERROR: Stage 1 fallido: el writer toco codigo ejecutable y \/mefisto-tooling solo acepta cambios no ejecutables:\n {2}- scripts\/ci\.mts\n {2}- src\/internal\/githooks\/pre-commit\nEl cambio requiere \/mefisto-implement: etiqueta el issue con tipo:feature o tipo:refactor\.\n/,
+    const run = await runDouble(repo, ['42'], [{ files: { ...WRITER.files, ...CODE }, commit: 'codigo' }, { files: {} }, REVIEWER])
+    assert.equal(run.code, 0, run.err)
+    assert.equal(pushedFiles(repo).includes('scripts/ci.mts'), false)
+    assert.equal(pushedFiles(repo).includes('src/internal/githooks/pre-commit'), false)
+    assert.deepEqual(corrections(run), ['| Solo no ejecutable | 1 | writer | corregido |'])
+    const [fix = ''] = filesMatching(join(repo.stateDir, 'prompts'), /stage-1-fix-solo-docs-writer/)
+    assert.match(readFileSync(fix, 'utf8'), /el pipeline lo revirtio:\n {2}- scripts\/ci\.mts\n {2}- src\/internal\/githooks\/pre-commit\n/)
+  })
+
+  test('si el writer insiste, degrada nombrando /mefisto-implement, sin reviewer', async () => {
+    const repo = mefisto()
+    const run = await runDouble(repo, ['42'], [{ files: { ...WRITER.files, ...CODE }, commit: 'codigo' }, { files: { 'scripts/ci.mts': 'export {}\n' } }])
+    assertBlocked(
+      run,
+      repo,
+      /Stage 1: El writer toco codigo ejecutable y \/mefisto-tooling solo acepta cambios no ejecutables; el pipeline lo revirtio:\n {2}- scripts\/ci\.mts\n/,
     )
-    assert.equal(out(run).includes('Gate de neutralidad'), false)
+    assert.match(draftPr(run), /\nEl cambio requiere \/mefisto-implement: etiqueta el issue con tipo:feature o tipo:refactor\.\n/)
+    assert.equal(pushedFiles(repo).includes('scripts/ci.mts'), false)
     assert.deepEqual(logs(repo, /stage-2-reviewer/), [])
   })
 
-  test('el reviewer que deja un test sin seguimiento aborta Stage 2', async () => {
+  test('el test sin seguimiento que deja el reviewer se revierte', async () => {
     const repo = mefisto()
     const run = await runDouble(repo, ['42'], [WRITER, { files: { ...REVIEWER.files, '.claude/scripts/tests/ci.test.mts': 'export {}\n' } }])
-    assert.equal(run.code, 1)
-    assert.match(errText(run), /x ERROR: Stage 2 fallido: el reviewer toco codigo ejecutable[^\n]*\n {2}- \.claude\/scripts\/tests\/ci\.test\.mts\n/)
+    assert.equal(run.code, 0, run.err)
+    assert.equal(pushedFiles(repo).includes('.claude/scripts/tests/ci.test.mts'), false)
+    assert.deepEqual(corrections(run), ['| Solo no ejecutable | 2 | reviewer | corregido |'])
   })
 
   test('cableado: el gate docs-only va entre el de scope y el de neutralidad', () => {
@@ -701,7 +766,7 @@ describe('gate docs-only (MEF-ADR-0059)', () => {
       ['2', 'reviewer'],
     ]) {
       const block = source.slice(source.indexOf(`log.header('Stage ${stage}:`))
-      const scope = block.indexOf('ctx.scopeViolated()')
+      const scope = block.indexOf(`ctx.scopeGate('${stage}', '${role}')`)
       const docsOnly = block.indexOf(`docsOnlyGate(ctx, '${stage}', '${role}')`)
       const gate = block.indexOf(`ctx.runNeutralityGate('${stage}', '${role}')`)
       assert.ok(scope !== -1 && scope < docsOnly && docsOnly < gate, `stage ${stage}: ${scope} ${docsOnly} ${gate}`)
@@ -710,16 +775,19 @@ describe('gate docs-only (MEF-ADR-0059)', () => {
 })
 
 describe('gate de fragmentos de changelog.d/', () => {
-  test('un cambio notable sin fragmento aborta con la retoma desde Stage 2', async () => {
+  test('un cambio notable sin fragmento da un turno correctivo al writer', async () => {
+    const repo = mefisto()
+    const run = await runDouble(repo, ['42'], [{ files: { 'docs/a.md': 'a\n' }, commit: 'a' }, REVIEWER, { files: { 'changelog.d/42.added.md': '- a\n' }, commit: 'fragmento' }])
+    assert.equal(run.code, 0, run.err)
+    assert.deepEqual(corrections(run), ['| Fragmento de changelog | final | writer | corregido |'])
+    assert.ok(pushedFiles(repo).includes('changelog.d/42.added.md'))
+  })
+
+  test('si el fragmento sigue faltando, la variante se bloquea local, sin PR', async () => {
     const repo = mefisto()
     const run = await runDouble(repo, ['42', '--variant', 'exp'], [{ files: { 'docs/a.md': 'a\n' }, commit: 'a' }, REVIEWER])
-    assert.equal(run.code, 1)
-    assert.ok(
-      errText(run).startsWith(
-        "x ERROR: Cambio notable sin fragmento en changelog.d/.\nEl writer debio crear 'changelog.d/42.<categoria>.md' (added/changed/fixed/removed)\n-- ver changelog.d/README.md para el formato. NUNCA se edita CHANGELOG.md directamente.\nCrea el fragmento en el worktree (",
-      ),
-    )
-    assert.ok(errText(run).includes('y retoma con:\n  node src/internal/scripts/mefisto-tooling-pipeline.mts 42 --from-stage 2 --variant exp\n'))
+    assertBlocked(run, repo, /Cambio notable sin fragmento en changelog\.d\/\.\nFalta 'changelog\.d\/42\.<categoria>\.md'/)
+    assert.deepEqual(ghCalls(run, 'pr', 'create'), [])
   })
 
   test('un cambio solo de bitacora queda exento', async () => {
@@ -748,14 +816,14 @@ describe('contexto acotado del reviewer y reanudacion', () => {
   test('--from-stage 2 calcula el mismo commit base y HEAD del writer que la corrida completa', async () => {
     const repo = mefisto()
     const first = await runDouble(repo, ['42'], [WRITER, { status: 'failed' }])
-    assert.equal(first.code, 1)
+    assert.equal(first.code, BLOCKED_EXIT)
     const reviewerPrompt = (): string[] =>
       filesMatching(join(repo.stateDir, 'prompts'), /stage-2-reviewer.*\.prompt\.md$/).map((file) => readFileSync(file, 'utf8'))
     const [full = ''] = reviewerPrompt()
     // Otro segundo: el nombre del prompt lleva la marca de tiempo de la corrida.
     await new Promise((done) => setTimeout(done, 1100))
     const second = await runDouble(repo, ['42', '--from-stage', '2'], [{ status: 'failed' }])
-    assert.equal(second.code, 1)
+    assert.equal(second.code, BLOCKED_EXIT)
     assert.match(out(second), /\] Retomando desde Stage 2 -- worktree existente: .*\n\[.{8}\] Snapshot detectado: [0-9a-f]{40}\n/)
     const prompts = reviewerPrompt()
     assert.equal(prompts.length, 2)
@@ -795,7 +863,7 @@ describe('espera y reanudacion con el runner real', () => {
 })
 
 describe('timeout del stage', () => {
-  test('MEFISTO_AGENT_TIMEOUT_SECONDS corta al agente colgado y aborta por TIMEOUT', async () => {
+  test('MEFISTO_AGENT_TIMEOUT_SECONDS corta al agente colgado y bloquea por TIMEOUT', async () => {
     const repo = mefisto()
     const started = Date.now()
     const run = await runMefistoTooling(repo, ['42'], {
@@ -806,8 +874,7 @@ describe('timeout del stage', () => {
         MEFISTO_AGENT_TIMEOUT_SECONDS: '1',
       },
     })
-    assert.equal(run.code, 1)
-    assert.match(errText(run), /^x ERROR: writer fallo \(TIMEOUT \(\d+s, exit 124\)\)\./)
+    assertBlocked(run, repo, /writer fallo \(TIMEOUT \(\d+s, exit 124\)\)\./)
     assert.ok(Date.now() - started < 60_000)
   })
 })
@@ -857,7 +924,7 @@ describe('modo variante', () => {
     await runDouble(other, ['42', '--variant', 'exp-b'], [{ status: 'failed' }])
     const status = readJson(statusFile(other, 'pipeline-status-mefisto-tooling-42-exp-b.json'))
     assert.equal(status.variant, 'exp-b')
-    assert.equal(status.state, 'failed')
+    assert.equal(status.state, 'blocked')
   })
 })
 
@@ -933,12 +1000,21 @@ describe('sincronizacion con main', () => {
     assert.match(readFileSync(merge, 'utf8'), /^Hay conflictos de merge con main en los siguientes archivos:\ndocs\/README\.md\n\n/)
   })
 
-  test('si el merge falla, el historial conserva las metricas del writer de Stage 1', async () => {
+  test('si el conflicto queda sin resolver, aborta el merge y publica el PR draft sin el sync', async () => {
+    const repo = mefisto()
+    const runner = conflicting(repo, [WRITER_CONFLICT, REVIEWER, { files: {} }])
+    const run = await runMefistoTooling(repo, ['42'], { deps: { launchRunner: runner.launch } })
+    assertBlocked(run, repo, /El sync con main dejo conflictos sin resolver; el PR se publica sin el sync:\ndocs\/README\.md/)
+    draftPr(run)
+    assert.equal(git(repo.bare, 'show', `${BRANCH}:docs/README.md`), 'cambio del writer')
+  })
+
+  test('si el agente del merge falla, el historial conserva las metricas del writer de Stage 1', async () => {
     const repo = mefisto()
     const runner = conflicting(repo, [WRITER_CONFLICT, REVIEWER, { status: 'failed' }])
     const run = await runMefistoTooling(repo, ['42'], { deps: { launchRunner: runner.launch } })
-    assert.equal(run.code, 1)
-    assert.match(errText(run), /^x ERROR: writer fallo \(CLI_ERROR \(exit 3\)\)\./)
+    assertBlocked(run, repo, /writer fallo \(CLI_ERROR \(exit 3\)\)\./)
+    draftPr(run)
     const [entry = {}] = history(repo)
     assert.equal(entry.stage, 'merge-writer')
     const writer = (entry.agents as Record<string, Record<string, unknown>>).writer ?? {}
