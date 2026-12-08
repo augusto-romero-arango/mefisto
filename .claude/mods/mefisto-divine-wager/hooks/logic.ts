@@ -495,11 +495,13 @@ export function batchWatchTarget(batch: BatchRun, run: { issue: string; pipeline
   return { issue: batch.current, pipeline }
 }
 
-export type IssueMark = 'done' | 'current' | 'failed' | 'deferred' | 'pending'
+export type IssueMark = 'done' | 'current' | 'failed' | 'blocked' | 'deferred' | 'pending'
 
 export function issueMark(status: string): IssueMark {
   if (status.startsWith('completado')) return 'done'
   if (status.startsWith('ERROR')) return 'failed'
+  // PR draft sin merge (MEF-ADR-0060): termino, pero espera a un humano.
+  if (status.startsWith('bloqueado')) return 'blocked'
   if (status.startsWith('aplazado')) return 'deferred'
   if (status.startsWith('en curso')) return 'current'
   return 'pending'
@@ -511,6 +513,7 @@ export function batchCounts(issues: BatchIssue[]) {
     total: issues.length,
     done: marks.filter(m => m === 'done').length,
     failed: marks.filter(m => m === 'failed').length,
+    blocked: marks.filter(m => m === 'blocked').length,
     deferred: marks.filter(m => m === 'deferred').length,
   }
 }
@@ -527,12 +530,13 @@ export function batchPr(batch: BatchRun): string | null {
   return [...batch.issues].reverse().find(i => i.pr)?.pr ?? null
 }
 
-/** Resumen del cierre: mergeados, fallidos, aplazados y la espera por rate limit si la hubo. */
+/** Resumen del cierre: mergeados, bloqueados, fallidos, aplazados y la espera por rate limit si la hubo. */
 export function batchSummary(batch: BatchRun): string {
   const c = batchCounts(batch.issues)
   const hold = batch.holdSeconds > 0 ? `espera ${Math.round(batch.holdSeconds / 60)}m` : ''
   return [
     `✓ ${c.done} mergeados`,
+    c.blocked > 0 ? `⚑ ${c.blocked} bloqueados` : '',
     c.failed > 0 ? `✗ ${c.failed} fallidos` : '',
     c.deferred > 0 ? `⏸ ${c.deferred} aplazados` : '',
     hold,

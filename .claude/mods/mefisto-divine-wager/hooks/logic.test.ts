@@ -152,6 +152,9 @@ test('lee el estado del batch e ignora el de un batch anterior', async () => {
   expect(batchFromStatus(raw, prev, stampToMs('20261008-200000'))).toBe(prev)
   expect(batchSummary({ ...batch, issues: [...batch.issues, { issue: '3', status: 'ERROR: x', pr: null }, { issue: '4', status: 'aplazado (parada)', pr: null }] }))
     .toBe('✓ 1 mergeados · ✗ 1 fallidos · ⏸ 1 aplazados · espera 2m')
+  const blocked = { issue: '5', status: 'bloqueado (PR #77 draft, sin merge; MEF-ADR-0060)', pr: '77' }
+  expect(issueMark(blocked.status)).toBe('blocked')
+  expect(batchSummary({ ...batch, issues: [...batch.issues, blocked] })).toBe('✓ 1 mergeados · ⚑ 1 bloqueados · espera 2m')
 })
 
 test('cada issue del batch lleva su pipeline interno; sin dato es el de tooling', async () => {

@@ -250,6 +250,17 @@ marca el batch como fallido ni dispara `--stop-on-error`; la cascada sale sola y
 independientes siguen. El resumen colorea `saltado` en amarillo y cierra con
 `Relanza tras resolver sus dependencias: /mefisto-sequential <nums>`.
 
+### 8. Eslabon bloqueado (MEF-ADR-0060 decision 8)
+
+Un pipeline que se degrada sale con codigo 3: dejo su trabajo como PR draft con el label
+`bloqueado`, o sin PR si no llego a commitear. El motor no lo mergea, lo registra como
+`bloqueado (PR #N draft, sin merge; MEF-ADR-0060)` y sigue con el siguiente issue. Sus
+dependientes, directos o en cascada, quedan `saltado` con el motivo `bloqueado en este batch`.
+Un bloqueado no cuenta en `Fallidos` ni marca el batch como fallido: si todo termino
+completado, bloqueado o saltado, el batch sale en 0. El resumen suma `Bloqueados: N` y lista
+cada bloqueado con su PR draft. Con `--stop-on-error`, un bloqueado aplaza los eslabones
+restantes y el batch sale igualmente en 0.
+
 ## Reglas
 
 - **No esperes a que termine.** El script corre en background (desacoplado o en un pane herdr). Devuelve el control inmediatamente.

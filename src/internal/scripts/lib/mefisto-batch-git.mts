@@ -102,6 +102,7 @@ export function unmetDependency(
     if (!asIssue.ok) stateText += gh(['pr', 'view', dependency, '--json', 'state', '-q', '.state']).stdout
     const state = chomp(stateText)
     if (state === 'CLOSED' || state === 'MERGED') continue
+    if (status.startsWith('bloqueado')) return { dependency, reason: 'bloqueado en este batch' }
     if (status.startsWith('saltado') || status.startsWith('ERROR')) return { dependency, reason: 'fallido en este batch' }
     return { dependency, reason: state.length > 0 ? state : 'no consultable' }
   }
