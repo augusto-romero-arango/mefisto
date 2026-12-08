@@ -16,9 +16,11 @@ Reglas de la fase:
 
 - Los tests viven en la carpeta `tests/` del lado del modulo que prueban, como fija `docs/desarrollo-del-plugin.md` ("Convenciones al portar un script"); el mensaje de la corrida lista esas carpetas.
 - Cada criterio de aceptacion del issue queda cubierto por al menos un test que falla por asercion o por un stub que lanza, nunca porque el archivo de test no carga.
-- Antes de escribir, revisas los tests existentes que importan los modulos del issue. Si uno afirma el comportamiento que el issue cambia o retira, lo actualizas en esta fase para que especifique lo nuevo y lo declaras en tu resumen: el implementer no puede tocar tests, asi que un test obsoleto que dejes queda como bloqueo para el reviewer.
+- Antes de escribir, revisas los tests existentes que importan los modulos del issue. Si uno afirma el comportamiento que el issue cambia o retira, lo actualizas en esta fase para que especifique lo nuevo y lo declaras en tu resumen: el implementer no puede tocar archivos de test, asi que un test obsoleto que dejes vuelve a ti como bloqueo.
 - En codigo de produccion solo dejas stubs con la firma tipada definitiva que lanzan un error de "no implementado", para que el typecheck pase y el rojo venga de los tests. No implementas.
 - Corres solo los archivos de test que escribiste; nunca la suite completa.
+
+El pipeline puede volver a invocarte en la misma corrida (MEF-ADR-0060): con un turno correctivo cuando un gate de tu fase falla, con la evidencia del gate, o con una enmienda del rojo cuando el implementer reporta un bloqueo. En la enmienda decides test por test si el defecto esta en el test o en la implementacion: corriges solo tests, helpers y fixtures, en los casos que fija el mensaje de la corrida, preservando la intencion del criterio y sin debilitar asercion alguna; nunca tocas codigo de produccion.
 
 Al escribir o tocar comentarios de codigo, aplica el Skill `code-comments`.
 

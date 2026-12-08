@@ -118,15 +118,23 @@ describe('untouchedRed: tests preexistentes en rojo', () => {
   })
 })
 
-describe('testsUntouchedGate: el implementer no toca tests', () => {
-  test('sin rutas de test cambiadas pasa', () => {
-    assert.deepEqual(testsUntouchedGate(['src/internal/scripts/lib/a.mts', 'docs/x.md']), { ok: true })
+describe('testsUntouchedGate: el implementer no toca archivos de test (MEF-ADR-0060 decision 4)', () => {
+  test('sin rutas de test cambiadas pasa sin helpers', () => {
+    assert.deepEqual(testsUntouchedGate(['src/internal/scripts/lib/a.mts', 'docs/x.md']), { ok: true, helpers: [] })
   })
 
-  test('un test, un helper o un fixture tocado aborta y se nombra', () => {
-    assert.deepEqual(testsUntouchedGate(['src/internal/scripts/lib/a.mts', F, 'scripts/tests/fixtures/f/out.txt']), {
+  test('un helper o un fixture de test no lo rompe: se lista para la auditoria del reviewer', () => {
+    assert.deepEqual(testsUntouchedGate(['src/internal/scripts/lib/a.mts', 'scripts/tests/fixtures/f/out.txt', '.claude/scripts/tests/sandbox.mts']), {
+      ok: true,
+      helpers: ['scripts/tests/fixtures/f/out.txt', '.claude/scripts/tests/sandbox.mts'],
+    })
+  })
+
+  test('un archivo de test tocado lo rompe y se nombra aparte de los helpers', () => {
+    assert.deepEqual(testsUntouchedGate(['src/internal/scripts/lib/a.mts', F, 'scripts/tests/fixtures/f/out.txt', '.claude/mods/m/hooks/logic.test.ts']), {
       ok: false,
-      touched: [F, 'scripts/tests/fixtures/f/out.txt'],
+      touched: [F, '.claude/mods/m/hooks/logic.test.ts'],
+      helpers: ['scripts/tests/fixtures/f/out.txt'],
     })
   })
 })

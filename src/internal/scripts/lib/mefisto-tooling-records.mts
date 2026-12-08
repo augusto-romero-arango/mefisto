@@ -195,6 +195,14 @@ export function pipelineFailedHistoryLine(input: PipelineHistoryInput & { stage:
   return `${historyHead(input)},"state":"failed","stage":${jsonText(input.stage)},"agents":${agentsJson(input)},"error":${jsonText(input.error)}}\n`
 }
 
+/**
+ * Entrada de una corrida degradada en `stage` (MEF-ADR-0060 decision 5): el motivo y, si se
+ * publico, el PR draft `bloqueado`.
+ */
+export function pipelineBlockedHistoryLine(input: PipelineHistoryInput & { stage: string; error: string; pr: string }): string {
+  return `${historyHead(input)},"state":"blocked","stage":${jsonText(input.stage)},"agents":${agentsJson(input)},"error":${jsonText(input.error)},"pr":${optionalJson(input.pr)}}\n`
+}
+
 function toolingHistory<T extends HistoryInput>(input: T): Omit<T, 'writer' | 'reviewer'> & PipelineHistoryInput {
   const { writer, reviewer, ...rest } = input
   return {

@@ -1,0 +1,64 @@
+## Bloqueo
+
+Gate de perdida de tests fallido: 2 tests antes del reviewer, 1 despues.
+
+Pipeline mefisto-tdd bloqueado (MEF-ADR-0060): este PR draft requiere a un humano antes de mergearse.
+
+## Resumen
+
+Pipeline mefisto-tdd detenido (MEF-ADR-0059):
+- Test Writer: tests en rojo
+- Implementer: implementacion en verde
+- Reviewer: refactor con los tests en verde
+
+## Gates
+
+- Suite completa: 1 tests en verde (1 s)
+
+### Turnos correctivos
+
+| Gate | Stage | Agente | Resultado |
+|---|---|---|---|
+| Verde dirigido | 2 | implementer | corregido |
+| Perdida de tests | 3 | reviewer | persiste |
+
+### Tests restaurados al commit de la fase roja
+
+- .claude/scripts/tests/suma.test.mts
+
+### Helpers y fixtures de test modificados por el implementer
+
+- .claude/scripts/tests/sandbox.mts
+
+## Decisiones del pipeline
+
+<details>
+<summary>Test Writer -- 2m 5s</summary>
+
+resumen
+
+</details>
+
+<details>
+<summary>Implementer -- 2m 5s</summary>
+
+resumen
+
+</details>
+
+<details>
+<summary>Reviewer -- 2m 5s</summary>
+
+resumen
+
+</details>
+
+## Commits
+
+abc
+
+## Metricas de la corrida
+
+| t |
+
+Closes #42

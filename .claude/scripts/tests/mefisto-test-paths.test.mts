@@ -11,6 +11,7 @@ import {
   directedTests,
   isExecutablePath,
   isRunnableTestFile,
+  isTestFile,
   isTestPath,
   listTestFiles,
   relatedTests,
@@ -40,6 +41,15 @@ describe('isTestPath: lo que el implementer no puede tocar', () => {
     'scripts/testsuite.mts',
   ]) {
     test(`${path} no es de test`, () => assert.equal(isTestPath(path), false))
+  }
+})
+
+describe('isTestFile: la especificacion que el implementer nunca toca', () => {
+  for (const path of ['.claude/scripts/tests/a.test.mts', 'scripts/tests/b.test.mts', 'src/runtime/tests/c.test.mts', '.claude/mods/m/hooks/logic.test.ts']) {
+    test(`${path} es archivo de test`, () => assert.equal(isTestFile(path), true))
+  }
+  for (const path of ['.claude/scripts/tests/sandbox.mts', 'scripts/tests/fixtures/x/y.test.mts', 'src/internal/scripts/lib/a.mts', 'docs/a.md']) {
+    test(`${path} no es archivo de test`, () => assert.equal(isTestFile(path), false))
   }
 })
 

@@ -16,15 +16,15 @@ Tests en rojo:
 
 TESTS PREEXISTENTES EN ROJO (ya existian, el test-writer no los toco y quedaron en rojo tras la fase roja):
 - .claude/scripts/tests/calculo.test.mts :: suma redondea -- no implementado
-Los que pasen a verde al implementar no requieren accion. Si alguno sigue en rojo tras implementar lo que pide el issue porque afirma el comportamiento que el issue cambia, no gastes intentos en el: anotalo en .mefisto/pipeline/blockage-report.md con la hipotesis "test defectuoso".
+Los que pasen a verde al implementar no requieren accion. Si alguno sigue en rojo tras implementar lo que pide el issue porque afirma el comportamiento que el issue cambia, no gastes intentos en el: anotalo en .mefisto/pipeline/blockage-report.md con la hipotesis "test obsoleto": el test-writer lo actualiza en la enmienda del rojo.
 
 Tu tarea: implementa el codigo de produccion que hace pasar esos tests, minimo y limpio, siguiendo los patrones del repo.
 
 REGLAS DE LA FASE VERDE:
-1. Los tests son la especificacion. NUNCA agregues, modifiques ni elimines tests, helpers ni fixtures de test (las carpetas tests/ y fixtures/). Un gate compara las rutas de test contra aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa y aborta la corrida si alguna cambio.
+1. Los tests son la especificacion. NUNCA agregues, modifiques ni elimines archivos de test (*.test.mts, *.test.ts): si los tocas, el pipeline los restaura al commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa antes de correr los gates. Si la implementacion lo exige, puedes ajustar helpers y fixtures de test (el resto de las carpetas tests/ y fixtures/) sin cambiar lo que un test verifica: el reviewer los audita y el PR los lista.
 2. Reemplaza los stubs 'no implementado' por la implementacion real; no dejes ninguno.
 3. El typecheck (tsc -p src/internal/tsconfig.json) debe pasar.
-4. Si tras 5 intentos enfocados, con enfoques distintos, un test sigue en rojo, o diagnosticas que un test esta mal planteado (contradice el issue o exige algo imposible): DETENTE con ese test. Termina el resto de la implementacion, haz commit y escribe .mefisto/pipeline/blockage-report.md con cada test bloqueado, lo que intentaste y tu hipotesis (test defectuoso o implementacion pendiente). El pipeline sigue al reviewer, que decide si el test es defectuoso; no mueras por timeout.
+4. Si tras 5 intentos enfocados, con enfoques distintos, un test sigue en rojo, o diagnosticas que un test esta mal planteado (contradice el issue o exige algo imposible): DETENTE con ese test. Termina el resto de la implementacion, haz commit y escribe .mefisto/pipeline/blockage-report.md con cada test bloqueado, lo que intentaste y tu hipotesis (test defectuoso o implementacion pendiente). El pipeline se lo pasa al test-writer (enmienda del rojo) y, si sigue en rojo, al reviewer; no mueras por timeout.
 5. Haz commits descriptivos en espanol. Anota el cambio como fragmento changelog.d/42.<categoria>.md (added, changed, fixed o removed; ver changelog.d/README.md). NUNCA edites CHANGELOG.md.
 
 ALCANCE DE ESCRITURA:

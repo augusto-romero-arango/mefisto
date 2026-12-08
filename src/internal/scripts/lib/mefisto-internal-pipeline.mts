@@ -1,7 +1,8 @@
 // Motor de los pipelines internos de Mefisto (tooling y TDD, MEF-ADR-0059): argumentos, runtime,
 // modelos, effort y timeout por stage, issue, worktree, gates comunes (scope, neutralidad,
 // changelog), sincronizacion con main, PR, status, historial y limpieza. Cada pipeline aporta sus
-// roles y el cuerpo de sus stages.
+// roles y el cuerpo de sus stages. Un stage que no puede seguir degrada la corrida a PR draft
+// `bloqueado` en vez de abortar, con turnos correctivos acotados antes (MEF-ADR-0060).
 
 import type { ChildProcess } from 'node:child_process'
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -42,6 +43,7 @@ import {
   AUTO_COMMIT_PATHS,
   abortErrorText,
   parseToolingIssue,
+  pipelineBlockedHistoryLine,
   pipelineCompletedHistoryLine,
   pipelineFailedHistoryLine,
   renderPipelineStatus,
@@ -55,6 +57,22 @@ const SCRIPTS_DIR = join(import.meta.dirname, '..')
 const TAIL_LOG_LINES = 20
 
 const NODE_MODULE = /\.(mts|mjs|js)$/
+
+/** Salida de una corrida degradada a PR draft `bloqueado` (MEF-ADR-0060 decision 5). */
+export const BLOCKED_EXIT = 3
+
+/** Turnos correctivos por corrida; cada gate de cada stage tiene a lo sumo uno (MEF-ADR-0060 decision 2). */
+export const CORRECTIONS_PER_RUN = 3
+
+/** Lo lanza `degrade`: el motor lo atrapa y publica lo hecho como PR draft `bloqueado`. */
+class PipelineBlocked extends Error {
+  readonly reason: string
+
+  constructor(reason: string) {
+    super(reason)
+    this.reason = reason
+  }
+}
 
 export interface InternalPipelineDeps {
   argv: string[]
@@ -159,6 +177,8 @@ export interface StageReport {
 
 export interface PrBodyInput {
   stages: ReadonlyMap<AgentRole, StageReport>
+  /** Motivo de la degradacion, o null si la corrida se completo. */
+  blocked: string | null
   commits: string
   metricsTable: string
   reference: string
@@ -196,6 +216,13 @@ export interface StageContext {
   scopeViolated: () => boolean
   runNeutralityGate: (stage: string, role: AgentRole) => Promise<void>
   autoCommit: (phase: string, message: string) => void
+  /** Termina la corrida publicando lo hecho como PR draft `bloqueado` con `reason` (MEF-ADR-0060). */
+  degrade: (reason: string) => never
+  /**
+   * Turno correctivo de `gate` en `stage` para `role`, con su scope, neutralidad y commit. Devuelve
+   * false sin correr nada si el gate ya uso el suyo o la corrida agoto los suyos.
+   */
+  runCorrection: (gate: string, stage: string, role: AgentRole, prompt: string) => Promise<boolean>
   /** Cierra el stage de `role`: duracion, metricas, espera y status `<stage>-<role>` en passed. */
   finishStage: (stage: string, role: AgentRole, outcome: ToolingAgentOutcome) => void
   resumeCommand: (stage: string) => string
@@ -731,6 +758,27 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
       updateStatus(`${stage}-${role}`, 'passed')
     }
 
+    const degrade = (reason: string): never => {
+      throw new PipelineBlocked(reason)
+    }
+    const correctionsUsed = new Set<string>()
+    const runCorrection = async (gate: string, stage: string, role: AgentRole, prompt: string): Promise<boolean> => {
+      const key = `${gate}@${stage}`
+      if (correctionsUsed.has(key) || correctionsUsed.size >= CORRECTIONS_PER_RUN) {
+        log.warn(`Sin turno correctivo disponible para ${key} (${correctionsUsed.size} de ${CORRECTIONS_PER_RUN} usados)`)
+        eventLine(`[correccion] ${key}: sin turno disponible`)
+        return false
+      }
+      correctionsUsed.add(key)
+      log.warn(`Turno correctivo ${correctionsUsed.size} de ${CORRECTIONS_PER_RUN}: ${key} -> ${role}`)
+      eventLine(`[correccion] ${key} -> ${role}`)
+      await runAgent(`${stage}-fix-${gate}`, role, prompt)
+      if (scopeViolated()) degrade(`El turno correctivo de ${key} (${role}) toco archivos fuera del scope de Mefisto.`)
+      await runNeutralityGate(stage, role)
+      autoCommit(role, `${spec.name}(#${issue}): turno correctivo de ${gate} (stage ${stage})`)
+      return true
+    }
+
     const stageContext: StageContext = {
       issue,
       issueTitle,
@@ -757,58 +805,55 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
       scopeViolated,
       runNeutralityGate,
       autoCommit,
+      degrade,
+      runCorrection,
       finishStage,
       resumeCommand,
     }
 
-    await spec.stages(stageContext)
+    // --- Gate de fragmentos de changelog.d/ y sincronizacion con main ---
+    const syncAndGate = async (): Promise<void> => {
+      log.header('Verificando fragmento de CHANGELOG (changelog.d/)')
+      if (changelogFragmentAdded(worktree, snapshot, { run: deps.run })) {
+        log.success('El PR anota su cambio como fragmento en changelog.d/')
+      } else if (!changesRequireChangelog(worktree, snapshot, { run: deps.run })) {
+        log.success('Cambio exento (solo bitacora/gobierno no notable): no se exige fragmento')
+      } else {
+        abort(
+          `Cambio notable sin fragmento en changelog.d/.\nEl writer debio crear 'changelog.d/${issue}.<categoria>.md' (added/changed/fixed/removed)\n-- ver changelog.d/README.md para el formato. NUNCA se edita CHANGELOG.md directamente.\nCrea el fragmento en el worktree (${worktree}) y retoma con:\n${resumeCommand(String(stageCount))}`,
+        )
+      }
 
-    const commits = worktreeGit(['log', `${snapshot}..HEAD`, '--oneline'])
-    if (commits.length === 0) abort(`No hay commits en la rama ${branch}.`)
-
-    // --- Gate de fragmentos de changelog.d/ ---
-    log.header('Verificando fragmento de CHANGELOG (changelog.d/)')
-    if (changelogFragmentAdded(worktree, snapshot, { run: deps.run })) {
-      log.success('El PR anota su cambio como fragmento en changelog.d/')
-    } else if (!changesRequireChangelog(worktree, snapshot, { run: deps.run })) {
-      log.success('Cambio exento (solo bitacora/gobierno no notable): no se exige fragmento')
-    } else {
-      abort(
-        `Cambio notable sin fragmento en changelog.d/.\nEl writer debio crear 'changelog.d/${issue}.<categoria>.md' (added/changed/fixed/removed)\n-- ver changelog.d/README.md para el formato. NUNCA se edita CHANGELOG.md directamente.\nCrea el fragmento en el worktree (${worktree}) y retoma con:\n${resumeCommand(String(stageCount))}`,
-      )
-    }
-
-    // --- Sincronizar con main ---
-    log.header('Sincronizando con main')
-    log.log('Actualizando main desde origin...')
-    if (!logged('git', ['-C', worktree, 'fetch', 'origin', 'main'])) abort('No se pudo hacer fetch de origin/main')
-    const behind = worktreeGit(['rev-list', 'HEAD..origin/main', '--count'])
-    if (Number(behind) === 0) {
-      log.log('La rama ya esta al dia con main')
-    } else {
+      log.header('Sincronizando con main')
+      log.log('Actualizando main desde origin...')
+      if (!logged('git', ['-C', worktree, 'fetch', 'origin', 'main'])) abort('No se pudo hacer fetch de origin/main')
+      const behind = worktreeGit(['rev-list', 'HEAD..origin/main', '--count'])
+      if (Number(behind) === 0) {
+        log.log('La rama ya esta al dia con main')
+        return
+      }
       log.log(`main tiene ${behind} commit(s) nuevos. Haciendo merge...`)
       if (logged('git', ['-C', worktree, 'merge', 'origin/main', '--no-edit'])) {
         log.success('Merge automatico exitoso')
-      } else {
-        log.warn('Merge con conflictos. Resolviendo...')
-        const conflictFiles = worktreeGit(['diff', '--name-only', '--diff-filter=U'])
-        await runAgent('merge', spec.mergeRole, mergePrompt(conflictFiles))
-        const remaining = chomp(deps.run('git', ['-C', worktree, 'diff', '--name-only', '--diff-filter=U'], { cwd, env: childEnv }).stdout)
-        if (remaining.length > 0) abort(`Aun quedan conflictos: ${remaining}. Revisa manualmente: cd ${worktree}`)
-        log.success('Conflictos resueltos')
+        return
       }
+      log.warn('Merge con conflictos. Resolviendo...')
+      const conflictFiles = worktreeGit(['diff', '--name-only', '--diff-filter=U'])
+      await runAgent('merge', spec.mergeRole, mergePrompt(conflictFiles))
+      const remaining = chomp(deps.run('git', ['-C', worktree, 'diff', '--name-only', '--diff-filter=U'], { cwd, env: childEnv }).stdout)
+      if (remaining.length > 0) abort(`Aun quedan conflictos: ${remaining}. Revisa manualmente: cd ${worktree}`)
+      log.success('Conflictos resueltos')
     }
 
-    if (spec.beforePublish !== undefined) await spec.beforePublish(stageContext)
-
-    // --- PR; en modo variante no se publica nada ---
-    let prUrl = ''
-    if (variant.length > 0) {
-      log.header('Modo variante: sin PR')
-      log.warn(`Variante '${variant}': se omiten push, creacion de PR y comentario al issue (CA-3).`)
-      log.log(`La rama '${branch}' queda LOCAL -- no se publica a origin.`)
-    } else {
-      log.header('Creando PR')
+    // --- PR (draft `bloqueado` si la corrida degrado); en modo variante no se publica nada ---
+    const publishPr = (commits: string, blocked: string | null): string => {
+      if (variant.length > 0) {
+        log.header('Modo variante: sin PR')
+        log.warn(`Variante '${variant}': se omiten push, creacion de PR y comentario al issue (CA-3).`)
+        log.log(`La rama '${branch}' queda LOCAL -- no se publica a origin.`)
+        return ''
+      }
+      log.header(blocked === null ? 'Creando PR' : 'Creando PR draft bloqueado')
       log.log('Haciendo push de la rama...')
       if (!logged('git', ['-C', worktree, 'push', '-u', 'origin', branch])) abort(`No se pudo hacer push de la rama ${branch}`)
 
@@ -825,11 +870,15 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
         ),
       )
 
+      let prUrl: string
       if (existing !== null) {
         prUrl = existing
         log.success(`PR existente reutilizado: ${prUrl}`)
         if (!logged('gh', ['pr', 'comment', prUrl, '--body', metricsComment(metricsTable, now())])) {
           log.warn(`No se pudo publicar las metricas en el PR reutilizado: ${prUrl}`)
+        }
+        if (blocked !== null && !logged('gh', ['pr', 'edit', prUrl, '--add-label', 'bloqueado'])) {
+          log.warn(`No se pudo agregar el label bloqueado al PR reutilizado: ${prUrl}`)
         }
       } else {
         if (reference === 'Refs') log.warn(`El issue #${issue} tiene el label cierre:manual: el PR usara Refs y no cerrara el issue.`)
@@ -841,68 +890,123 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
             return [role.key, { seconds: (trackOf(role.key) as AgentTrack).duration, holdSeconds: hold.seconds, resumed: hold.resumed, summary }]
           }),
         )
-        const body = spec.prBody({ stages, commits, metricsTable, reference, issue })
-        const created = deps.run('gh', ['pr', 'create', '--title', issueTitle, '--body', body, '--base', 'main', '--head', branch], {
+        const body = spec.prBody({ stages, blocked, commits, metricsTable, reference, issue })
+        const draft = blocked === null ? [] : ['--draft', '--label', 'bloqueado']
+        const created = deps.run('gh', ['pr', 'create', '--title', issueTitle, '--body', body, '--base', 'main', '--head', branch, ...draft], {
           cwd,
           env: childEnv,
         })
         appendText(currentLog(), created.stderr)
         if (created.status !== 0) abort('No se pudo crear el PR')
         prUrl = chomp(created.stdout)
-        log.success(`PR creado: ${prUrl}`)
+        log.success(`PR ${blocked === null ? 'creado' : 'draft bloqueado creado'}: ${prUrl}`)
       }
 
-      if (!logged('gh', ['issue', 'comment', issue, '--body', `Pipeline ${spec.name} completado. PR: ${prUrl}${completionNote}`], run.logFile)) {
-        log.warn(`No se pudo comentar en el issue #${issue}`)
+      const comment =
+        blocked === null
+          ? `Pipeline ${spec.name} completado. PR: ${prUrl}${completionNote}`
+          : `Pipeline ${spec.name} bloqueado (MEF-ADR-0060): ${blocked.split('\n')[0] ?? blocked}\nPR draft: ${prUrl}`
+      if (!logged('gh', ['issue', 'comment', issue, '--body', comment], run.logFile)) log.warn(`No se pudo comentar en el issue #${issue}`)
+      return prUrl
+    }
+
+    const finish = (commits: string, blocked: string | null): number => {
+      const prUrl = commits.length === 0 ? '' : publishPr(commits, blocked)
+      run.pr = prUrl
+      if (blocked === null) {
+        updateStatus('done', 'completed')
+        appendFileSync(join(run.pipelineDir, 'pipeline-history.jsonl'), pipelineCompletedHistoryLine({ ...historyInput(), pr: prUrl }))
+        rmSync(join(run.pipelineDir, run.statusFilename), { force: true })
+      } else {
+        const stage = run.currentStage
+        updateStatus(stage, 'blocked')
+        appendText(join(run.pipelineDir, 'pipeline-history.jsonl'), pipelineBlockedHistoryLine({ ...historyInput(), stage, error: run.error, pr: prUrl }))
+      }
+
+      // --- Limpieza ---
+      log.header('Cleanup')
+      log.log('Eliminando worktree...')
+      deps.run('git', ['-C', worktree, 'checkout', '--', '.claude/'], { cwd: repoRoot, env: childEnv })
+      if (deps.runLogged('git', ['-C', repoRoot, 'worktree', 'remove', '--force', worktree], run.logFile, { cwd: repoRoot, env: childEnv }) !== 0) {
+        log.warn(`No se pudo eliminar el worktree. Eliminalo manualmente: git worktree remove --force ${worktree}`)
+      }
+      run.worktree = ''
+      log.success('Worktree eliminado')
+
+      const totalCommits = commits.length === 0 ? 0 : commits.split('\n').length
+      const title = `${spec.name}${variant.length > 0 ? ` (variante '${variant}')` : ''}`
+      out('\n')
+      if (blocked !== null) {
+        out(`${COLOR.yellow}${COLOR.bold}=== Pipeline ${title} bloqueado (MEF-ADR-0060) ===${COLOR.reset}\n`)
+        out('\n')
+        out(`  Motivo:  ${blocked.split('\n')[0] ?? blocked}\n`)
+        out(`  Commits: ${totalCommits}\n`)
+        out(`  Rama:    ${branch}${prUrl.length === 0 ? ' (sin publicar)' : ''}\n`)
+        if (prUrl.length > 0) out(`  PR:      ${prUrl} (draft, label bloqueado)\n`)
+        out(`  Log:     ${run.logFile}\n`)
+        out('\n')
+        return BLOCKED_EXIT
+      }
+      if (variant.length > 0) {
+        out(`${COLOR.cyan}${COLOR.bold}=== Pipeline ${title} completado ===${COLOR.reset}\n`)
+        out('\n')
+        out(`  Commits: ${totalCommits}\n`)
+        out(`  Rama:    ${branch}\n`)
+        out('  Estado:  LOCAL -- sin push, sin PR, sin comentario al issue (modo variante)\n')
+        out(`  Log:     ${run.logFile}\n`)
+        const fellBackList = [...fellBackRoles].sort().join(', ')
+        out(
+          fellBackList.length > 0
+            ? `  Fallback: SI -- cayo al modelo default: ${fellBackList} (comparacion contaminada)\n`
+            : '  Fallback: no -- ningun stage cayo al modelo default\n',
+        )
+        out('\n')
+        const hint = (text: string): void => out(`${COLOR.yellow}${text}${COLOR.reset}\n`)
+        hint('Si esta variante gana la comparacion, promuevela a mano:')
+        hint(`  git -C ${repoRoot} push -u origin ${branch}`)
+        hint(`  gh pr create --base main --head ${branch} --title "${issueTitle}" --body "${reference} #${issue}"`)
+        hint('O relanza el pipeline sin --variant para que una corrida normal abra el PR.')
+      } else {
+        out(`${COLOR.cyan}${COLOR.bold}=== Pipeline ${title} completado ===${COLOR.reset}\n`)
+        out('\n')
+        out(`  Commits: ${totalCommits}\n`)
+        out(`  Rama:    ${branch}\n`)
+        out(`  PR:      ${prUrl}\n`)
+        out(`  Log:     ${run.logFile}\n`)
+      }
+      out('\n')
+      return 0
+    }
+
+    let blocked = null as string | null
+    const blockable = async (step: () => Promise<void>): Promise<void> => {
+      if (blocked !== null) return
+      try {
+        await step()
+      } catch (error) {
+        if (!(error instanceof PipelineBlocked)) throw error
+        blocked = error.reason
       }
     }
 
-    run.pr = prUrl
-    updateStatus('done', 'completed')
-    appendFileSync(join(run.pipelineDir, 'pipeline-history.jsonl'), pipelineCompletedHistoryLine({ ...historyInput(), pr: prUrl }))
-    rmSync(join(run.pipelineDir, run.statusFilename), { force: true })
-
-    // --- Limpieza ---
-    log.header('Cleanup')
-    log.log('Eliminando worktree...')
-    deps.run('git', ['-C', worktree, 'checkout', '--', '.claude/'], { cwd: repoRoot, env: childEnv })
-    if (deps.runLogged('git', ['-C', repoRoot, 'worktree', 'remove', '--force', worktree], run.logFile, { cwd: repoRoot, env: childEnv }) !== 0) {
-      log.warn(`No se pudo eliminar el worktree. Eliminalo manualmente: git worktree remove --force ${worktree}`)
+    await blockable(() => spec.stages(stageContext))
+    if (blocked === null) await syncAndGate()
+    await blockable(async () => {
+      if (spec.beforePublish !== undefined) await spec.beforePublish(stageContext)
+    })
+    const reason: string | null = blocked
+    if (reason !== null) {
+      const first = reason.split('\n')[0] ?? reason
+      log.header('Corrida bloqueada (MEF-ADR-0060)')
+      log.warn(first)
+      eventLine(`[bloqueo] ${run.currentStage}: ${first}`)
+      for (const track of run.tracks.values()) if (track.result === 'running') track.result = 'blocked'
+      autoCommit('bloqueo', `${spec.name}(#${issue}): trabajo pendiente al bloquearse la corrida`)
+      run.error = abortErrorText(reason)
     }
-    run.worktree = ''
-    log.success('Worktree eliminado')
-
-    const totalCommits = commits.split('\n').length
-    out('\n')
-    if (variant.length > 0) {
-      out(`${COLOR.cyan}${COLOR.bold}=== Pipeline ${spec.name} (variante '${variant}') completado ===${COLOR.reset}\n`)
-      out('\n')
-      out(`  Commits: ${totalCommits}\n`)
-      out(`  Rama:    ${branch}\n`)
-      out('  Estado:  LOCAL -- sin push, sin PR, sin comentario al issue (modo variante)\n')
-      out(`  Log:     ${run.logFile}\n`)
-      const fellBackList = [...fellBackRoles].sort().join(', ')
-      out(
-        fellBackList.length > 0
-          ? `  Fallback: SI -- cayo al modelo default: ${fellBackList} (comparacion contaminada)\n`
-          : '  Fallback: no -- ningun stage cayo al modelo default\n',
-      )
-      out('\n')
-      const hint = (text: string): void => out(`${COLOR.yellow}${text}${COLOR.reset}\n`)
-      hint('Si esta variante gana la comparacion, promuevela a mano:')
-      hint(`  git -C ${repoRoot} push -u origin ${branch}`)
-      hint(`  gh pr create --base main --head ${branch} --title "${issueTitle}" --body "${reference} #${issue}"`)
-      hint('O relanza el pipeline sin --variant para que una corrida normal abra el PR.')
-    } else {
-      out(`${COLOR.cyan}${COLOR.bold}=== Pipeline ${spec.name} completado ===${COLOR.reset}\n`)
-      out('\n')
-      out(`  Commits: ${totalCommits}\n`)
-      out(`  Rama:    ${branch}\n`)
-      out(`  PR:      ${prUrl}\n`)
-      out(`  Log:     ${run.logFile}\n`)
-    }
-    out('\n')
-    return 0
+    const commits = chomp(deps.run('git', ['-C', worktree, 'log', `${snapshot}..HEAD`, '--oneline'], { cwd, env: childEnv }).stdout)
+    if (commits.length === 0 && reason === null) abort(`No hay commits en la rama ${branch}.`)
+    return finish(commits, reason)
   }
 
   return runPipeline(main, {

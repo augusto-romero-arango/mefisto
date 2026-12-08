@@ -2,7 +2,7 @@
 // los casos de `mefisto-test-run.mts` y las rutas cambiadas. Misma forma que los del consumidor
 // (`scripts/lib/pipeline/tdd-gates.mts`), con resultados por test en vez de codigos de salida.
 
-import { isTestPath } from './mefisto-test-paths.mts'
+import { isTestFile, isTestPath } from './mefisto-test-paths.mts'
 import type { TestCase, TestRun } from './mefisto-test-run.mts'
 
 export type RedVerdict =
@@ -53,10 +53,14 @@ export function untouchedRed(run: TestRun, changed: readonly string[]): TestCase
   return failingOf(run).filter((each) => !touched.has(each.file))
 }
 
-/** Stage 2: ninguna ruta de test (tests, helpers, fixtures) cambia entre el commit del stage 1 y HEAD. */
-export function testsUntouchedGate(changed: readonly string[]): { ok: true } | { ok: false; touched: string[] } {
-  const touched = changed.filter(isTestPath)
-  return touched.length === 0 ? { ok: true } : { ok: false, touched }
+/**
+ * Stage 2: ningun archivo de test cambia entre el commit de la fase roja y HEAD. Los helpers y
+ * fixtures de test si pueden cambiar: se devuelven para la auditoria del reviewer (MEF-ADR-0060).
+ */
+export function testsUntouchedGate(changed: readonly string[]): { ok: true; helpers: string[] } | { ok: false; touched: string[]; helpers: string[] } {
+  const touched = changed.filter(isTestFile)
+  const helpers = changed.filter((path) => isTestPath(path) && !isTestFile(path))
+  return touched.length === 0 ? { ok: true, helpers } : { ok: false, touched, helpers }
 }
 
 export type TestLossVerdict = { kind: 'ok' } | { kind: 'abort'; before: number; after: number; removed: number; missing: string[] }
