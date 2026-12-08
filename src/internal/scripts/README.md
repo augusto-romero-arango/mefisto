@@ -58,8 +58,9 @@ un turno correctivo al agente del stage (uno por gate, tres por corrida) y, si p
 termina como PR draft con el label `bloqueado` y sale con codigo 3 (MEF-ADR-0060). Los gates de
 scope, neutralidad, changelog y el sync con main son del motor y valen igual para `/mefisto-tooling`,
 que suma los suyos (solo no ejecutable y sin cambios); un fallo terminal de agente descarta el turno
-y degrada igual. Las piezas de sus
-gates, en `lib/`:
+y degrada igual. Cada turno deja dos lineas en `events.log`, `[correccion] <gate>@<stage> -> <rol>` al
+empezar y `[correccion] <gate>@<stage>: corregido|persiste` al re-evaluar el gate, ademas de la tabla
+del PR (que una variante no publica). Las piezas de sus gates, en `lib/`:
 
 - `mefisto-test-paths.mts`: que ruta es de test (tests, helpers y fixtures), la
   frontera de lo ejecutable entre `/mefisto-tooling` y TDD, la lista de archivos

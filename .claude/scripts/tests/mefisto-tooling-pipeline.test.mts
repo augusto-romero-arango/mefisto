@@ -615,6 +615,7 @@ describe('gate de neutralidad de runtime', () => {
     assert.doesNotMatch(errText(run), /adapters-check:/)
     assert.match(draftPr(run), /^## Bloqueo\n\nStage 1: el writer dejo fuga/)
     assert.deepEqual(corrections(run), ['| Neutralidad de runtime | 1 | writer | persiste |'])
+    assert.match(eventsLog(repo), /\] \[correccion\] neutralidad@1: persiste\n/)
     assert.equal(filesMatching(join(repo.stateDir, 'prompts'), /\.prompt\.md$/).length, 2, 'writer y turno correctivo, sin reviewer')
     assert.match(eventsLog(repo), /\] \[correccion\] neutralidad@1 -> writer\n/)
     assert.match(out(run), /^! Turno correctivo 1 de 3: neutralidad@1 -> writer$/m)
@@ -650,6 +651,7 @@ describe('gate de neutralidad de runtime', () => {
     assert.equal(filesMatching(join(repo.stateDir, 'metrics'), /-stage-1-fix-neutralidad-writer\.json$/).length, 1)
     assert.equal(filesMatching(join(repo.stateDir, 'metrics'), /-stage-1-writer\.json$/).length, 1)
     assert.deepEqual(corrections(run), ['| Neutralidad de runtime | 1 | writer | corregido |'])
+    assert.match(eventsLog(repo), /\] \[correccion\] neutralidad@1: corregido\n/)
     assert.equal(ghCalls(run, 'pr', 'create')[0]?.includes('--draft'), false)
   })
 
