@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 
-import { tddPullRequestBody, tddStage1Prompt, tddStage2Prompt, tddStage3Prompt } from '../../../src/internal/scripts/lib/mefisto-tdd-texts.mts'
+import { tddCorrectionPrompt, tddPullRequestBody, tddRedAmendmentPrompt, tddStage1Prompt, tddStage2Prompt, tddStage3Prompt } from '../../../src/internal/scripts/lib/mefisto-tdd-texts.mts'
 
 const FIXTURES = join(import.meta.dirname, 'fixtures', 'mefisto-tdd-pipeline')
 const fixture = (name: string): string => readFileSync(join(FIXTURES, name), 'utf8')
@@ -22,6 +22,24 @@ const STAGE3 = {
   diffNameStatus: 'A\tsrc/internal/scripts/lib/suma.mts',
   testFiles: ['.claude/scripts/tests/suma.test.mts'],
   blockage: null,
+  helpers: [],
+}
+const BODY = {
+  testWriter: STAGE,
+  implementer: STAGE,
+  reviewer: STAGE,
+  gates: ['- Suite completa: 1 tests en verde (1 s)'],
+  reviewerTests: [],
+  preexisting: [],
+  blockageResolved: null,
+  restoredTests: [],
+  helpers: [],
+  corrections: [],
+  blocked: null,
+  commits: 'abc',
+  metricsTable: '| t |',
+  reference: 'Refs',
+  issue: '7',
 }
 
 const CASES: Record<string, () => string> = {
@@ -52,6 +70,35 @@ const CASES: Record<string, () => string> = {
         failing: '- .claude/scripts/tests/suma.test.mts :: suma dos enteros -- esperado 3',
       },
     }),
+  'stage-3-reviewer-helpers.prompt.txt': () => tddStage3Prompt({ ...STAGE3, helpers: ['.claude/scripts/tests/sandbox.mts'] }),
+  'correction-implementer-verde.prompt.txt': () =>
+    tddCorrectionPrompt({
+      ...BASE,
+      role: 'implementer',
+      stage: '2',
+      gate: 'Verde dirigido',
+      evidence: '- .claude/scripts/tests/suma.test.mts :: suma dos enteros -- esperado 3',
+      task: 'Haz pasar los tests en rojo.',
+    }),
+  'red-amendment.prompt.txt': () =>
+    tddRedAmendmentPrompt({
+      ...BASE,
+      report: '## Bloqueo\nEl test espera 4 para 1 + 2.\n',
+      failing: '- .claude/scripts/tests/suma.test.mts :: suma dos enteros -- esperado 4',
+    }),
+  'pr-body-bloqueado.txt': () =>
+    tddPullRequestBody({
+      ...BODY,
+      helpers: ['.claude/scripts/tests/sandbox.mts'],
+      restoredTests: ['.claude/scripts/tests/suma.test.mts'],
+      corrections: [
+        { gate: 'Verde dirigido', stage: '2', role: 'implementer', result: 'corregido' },
+        { gate: 'Perdida de tests', stage: '3', role: 'reviewer', result: 'persiste' },
+      ],
+      blocked: 'Gate de perdida de tests fallido: 2 tests antes del reviewer, 1 despues.',
+      reference: 'Closes',
+      issue: '42',
+    }),
   'pr-body.txt': () =>
     tddPullRequestBody({
       testWriter: STAGE,
@@ -61,6 +108,10 @@ const CASES: Record<string, () => string> = {
       reviewerTests: ['.claude/scripts/tests/suma.test.mts'],
       preexisting: ['src/runtime/tests/roto.test.mts :: roto en main'],
       blockageResolved: '## Bloqueo\nEl test exigia lo imposible.\n\n## Resolucion del reviewer\n- suma.test.mts: caso (b), se corrigio el esperado.\n',
+      restoredTests: [],
+      helpers: [],
+      corrections: [],
+      blocked: null,
       commits: 'abc1234 test(#42): suma (fase roja)',
       metricsTable: '| tabla |',
       reference: 'Closes',
@@ -74,20 +125,8 @@ describe('textos del pipeline TDD contra sus fixtures', () => {
   }
 
   test('sin avisos el cuerpo del PR no lleva secciones vacias', () => {
-    const body = tddPullRequestBody({
-      testWriter: STAGE,
-      implementer: STAGE,
-      reviewer: STAGE,
-      gates: ['- Suite completa: 1 tests en verde (1 s)'],
-      reviewerTests: [],
-      preexisting: [],
-      blockageResolved: null,
-      commits: 'abc',
-      metricsTable: '| t |',
-      reference: 'Refs',
-      issue: '7',
-    })
-    assert.doesNotMatch(body, /Tests modificados|Rojos preexistentes|Bloqueo del implementer/)
+    const body = tddPullRequestBody(BODY)
+    assert.doesNotMatch(body, /Tests modificados|Rojos preexistentes|Bloqueo|Turnos correctivos|Tests restaurados|Helpers/)
     assert.match(body, /Refs #7$/)
   })
 })

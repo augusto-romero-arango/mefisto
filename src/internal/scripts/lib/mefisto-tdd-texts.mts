@@ -155,6 +155,7 @@ export interface TddStage3PromptInput {
   testFiles: readonly string[]
   /** Reporte de bloqueo del implementer (o del pipeline, si solo quedaron rojos preexistentes) y los tests en rojo. */
   blockage: { report: string; failing: string } | null
+  helpers: readonly string[]
 }
 
 export function tddStage3Prompt(input: TddStage3PromptInput): string {
@@ -215,6 +216,42 @@ Antes de refactorizar, resuelve el bloqueo:
   return substitute(withDiff, '$BLOCKAGE_BLOCK', blockage)
 }
 
+export interface TddCorrectionPromptInput {
+  projectName: string
+  issue: string
+  timeout: string
+  role: string
+  stage: string
+  gate: string
+  evidence: string
+  task: string
+}
+
+export function tddCorrectionPrompt(_input: TddCorrectionPromptInput): string {
+  throw new Error('no implementado')
+}
+
+export interface TddRedAmendmentPromptInput {
+  projectName: string
+  issue: string
+  issueContext: string
+  timeout: string
+  report: string
+  failing: string
+}
+
+export function tddRedAmendmentPrompt(_input: TddRedAmendmentPromptInput): string {
+  throw new Error('no implementado')
+}
+
+/** Un turno correctivo y su resultado, para la tabla del PR. */
+export interface CorrectionRow {
+  gate: string
+  stage: string
+  role: string
+  result: 'corregido' | 'persiste'
+}
+
 export interface TddPullRequestBodyInput {
   testWriter: StageSummary
   implementer: StageSummary
@@ -227,6 +264,10 @@ export interface TddPullRequestBodyInput {
   preexisting: readonly string[]
   /** Reporte de un bloqueo del stage 2 que el reviewer resolvio, con su resolucion. */
   blockageResolved: string | null
+  restoredTests: readonly string[]
+  helpers: readonly string[]
+  corrections: readonly CorrectionRow[]
+  blocked: string | null
   commits: string
   metricsTable: string
   reference: string

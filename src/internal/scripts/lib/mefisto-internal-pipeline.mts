@@ -56,6 +56,9 @@ const TAIL_LOG_LINES = 20
 
 const NODE_MODULE = /\.(mts|mjs|js)$/
 
+/** Salida de una corrida degradada a PR draft `bloqueado` (MEF-ADR-0060 decision 5). */
+export const BLOCKED_EXIT = 3
+
 export interface InternalPipelineDeps {
   argv: string[]
   /** Directorio desde el que se lanza: el repo de Mefisto o, en un batch, su raiz ejecutable. */
