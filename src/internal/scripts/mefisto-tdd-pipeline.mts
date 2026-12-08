@@ -344,7 +344,7 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
       if (await correct(ctx, { gate: 'verde', stage: '2', role: 'implementer', task: TASKS.verde }, state.evidence)) {
         restoreTouchedTests(ctx, redHead, false)
         state = greenState(ctx, '2')
-        ctx.recordCorrection({ gate: GATE_LABELS.verde ?? 'verde', stage: '2', role: 'implementer', result: state.kind === 'passed' ? 'corregido' : 'persiste' })
+        ctx.recordCorrection('verde', { gate: GATE_LABELS.verde ?? 'verde', stage: '2', role: 'implementer', result: state.kind === 'passed' ? 'corregido' : 'persiste' })
       }
       if (state.kind === 'red') {
         writeFileSync(reportFile, unreportedBlockageReport(state.failing.map((each) => `- ${caseLine(each)}`)))
@@ -388,7 +388,7 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
     await typecheckGate(ctx, '2', 'test-writer')
     const state = greenState(ctx, '2')
     const passed = state.kind === 'passed'
-    ctx.recordCorrection({ gate: GATE_LABELS.enmienda ?? 'enmienda', stage: '2', role: 'test-writer', result: passed ? 'corregido' : 'persiste' })
+    ctx.recordCorrection('enmienda', { gate: GATE_LABELS.enmienda ?? 'enmienda', stage: '2', role: 'test-writer', result: passed ? 'corregido' : 'persiste' })
     if (!passed) return false
     rmSync(reportFile, { force: true })
     record(ctx, `Enmienda del rojo (stage 2): el test-writer corrigio los tests; el verde dirigido pasa`)

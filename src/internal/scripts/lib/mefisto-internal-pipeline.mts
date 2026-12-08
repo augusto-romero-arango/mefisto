@@ -245,7 +245,7 @@ export interface StageContext {
    */
   corrected: (turn: CorrectionTurn, check: () => Check | Promise<Check>, afterCorrection?: () => void) => Promise<Check>
   /** Anota un turno correctivo que el pipeline evaluo por su cuenta. */
-  recordCorrection: (row: CorrectionRow) => void
+  recordCorrection: (gateKey: string, row: CorrectionRow) => void
   /** Revierte `paths` a como estaban en `sha` (o los borra si no existian) y hace commit. */
   restorePaths: (sha: string, paths: readonly string[], message: string) => void
   /** Scope de Mefisto al cierre de un stage: revierte lo que cae fuera y da un turno correctivo; si persiste, degrada. */
@@ -798,6 +798,11 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
     }
 
     const corrections: CorrectionRow[] = []
+    // El resultado tambien va a events.log: en modo variante no hay PR que lleve la tabla.
+    const recordCorrection = (gateKey: string, row: CorrectionRow): void => {
+      corrections.push(row)
+      eventLine(`[correccion] ${gateKey}@${row.stage}: ${row.result}`)
+    }
     const correctionsUsed = new Set<string>()
     const runCorrection = async (gateKey: string, stage: string, role: AgentRole, prompt: string): Promise<boolean> => {
       const key = `${gateKey}@${stage}`
@@ -844,7 +849,7 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
       }
       afterCorrection()
       const second = await check()
-      corrections.push({ gate: turn.label, stage: turn.stage, role: turn.role, result: second.ok ? 'corregido' : 'persiste' })
+      recordCorrection(turn.gate, { gate: turn.label, stage: turn.stage, role: turn.role, result: second.ok ? 'corregido' : 'persiste' })
       return second
     }
 
@@ -895,7 +900,7 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
       degrade,
       runCorrection,
       corrected,
-      recordCorrection: (row) => void corrections.push(row),
+      recordCorrection,
       restorePaths,
       scopeGate,
       finishStage,
