@@ -149,6 +149,9 @@ function pushedFile(repo: Mefisto, path: string): string {
   return capture('git', ['--git-dir', repo.bare, 'show', `${branch}:${path}`]).stdout
 }
 
+/** El events.log de la corrida. */
+const eventsOf = (repo: Mefisto): string => readFileSync(join(repo.stateDir, 'events.log'), 'utf8')
+
 /** Filas de la tabla de turnos correctivos del PR. */
 function corrections(fake: FakeGh): string[] {
   const lines = prBody(fake).split('\n')
@@ -311,11 +314,13 @@ describe('gates del implementer', () => {
   const NOTHING: GuionStep = { files: { 'changelog.d/42.added.md': '- x\n' }, commit: 'nada' }
 
   test('el verde dirigido en rojo da un turno correctivo al implementer con los tests en rojo', async () => {
-    const run = await runTdd(newTddRepo(), [TEST_WRITER, NOTHING, IMPLEMENTER, REVIEWER])
+    const repo = newTddRepo()
+    const run = await runTdd(repo, [TEST_WRITER, NOTHING, IMPLEMENTER, REVIEWER])
     assert.equal(run.code, 0, run.out + run.err)
     assert.deepEqual(run.agents, ['mefisto-test-writer', 'mefisto-implementer', 'mefisto-implementer', 'mefisto-reviewer'])
     assert.match(run.prompts[2] ?? '', /TURNO CORRECTIVO \(MEF-ADR-0060\)[\s\S]*suma dos enteros -- no implementado/)
     assert.deepEqual(corrections(run.gh), ['| Verde dirigido | 2 | implementer | corregido |'])
+    assert.match(eventsOf(repo), /\] \[correccion\] verde@2: corregido\n/)
   })
 
   test('si persiste, el pipeline lo reporta como bloqueo: enmienda del rojo y luego el reviewer', async () => {
@@ -338,8 +343,10 @@ describe('bloqueos del implementer: enmienda del rojo, luego el reviewer', () =>
     const writer: GuionStep = { ...TEST_WRITER, files: { ...TEST_WRITER.files, [SUMA_TEST]: wrongTest } }
     const blocked: GuionStep = { files: { ...IMPLEMENTER.files, '.mefisto/pipeline/blockage-report.md': '## Bloqueo\nel test espera 4 para 1 + 2\n' }, commit: 'implementar suma' }
     const amendment: GuionStep = { files: { [SUMA_TEST]: SUMA_TEST_SOURCE }, commit: 'test(#42): enmienda del rojo' }
-    const run = await runTdd(newTddRepo(), [writer, blocked, amendment, REVIEWER])
+    const repo = newTddRepo()
+    const run = await runTdd(repo, [writer, blocked, amendment, REVIEWER])
     assert.equal(run.code, 0, run.out + run.err)
+    assert.match(eventsOf(repo), /\] \[correccion\] enmienda@2: corregido\n/)
     assert.deepEqual(run.agents, ['mefisto-test-writer', 'mefisto-implementer', 'mefisto-test-writer', 'mefisto-reviewer'])
     assert.match(run.prompts[2] ?? '', /ENMIENDA DEL ROJO \(MEF-ADR-0060\)[\s\S]*el test espera 4 para 1 \+ 2/)
     assert.doesNotMatch(run.prompts[3] ?? '', /BLOQUEO HEREDADO/)
