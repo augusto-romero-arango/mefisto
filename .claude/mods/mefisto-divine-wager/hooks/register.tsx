@@ -301,7 +301,7 @@ async function watchBatch($: EngineInterface, issues: string[], sinceMs: number)
 // sumo cada STATS_EVERY_MS (un fallido antes de escribir su historial no los tendra nunca).
 async function withStats($: EngineInterface, batch: BatchRun): Promise<BatchRun> {
   const stats = batch.stats ?? {}
-  const finished = batch.issues.filter(i => ['done', 'failed'].includes(issueMark(i.status))).map(i => i.issue)
+  const finished = batch.issues.filter(i => ['done', 'blocked', 'failed'].includes(issueMark(i.status))).map(i => i.issue)
   const missing = statsPending(finished, stats)
   if (missing.length === 0 || Date.now() - lastStatsReadMs < STATS_EVERY_MS) return batch
   lastStatsReadMs = Date.now()
@@ -1083,11 +1083,11 @@ export const register: Register = on => {
       const hold = await read($, holdAtom)
       const recent = lines.filter(l => l.ts !== '').slice(-3)
       const markText = (m: ReturnType<typeof issueMark>) =>
-        m === 'done' ? '✓' : m === 'failed' ? '✗' : m === 'deferred' ? '⏸' : m === 'current' ? '●' : '○'
+        m === 'done' ? '✓' : m === 'failed' ? '✗' : m === 'blocked' ? '⚑' : m === 'deferred' ? '⏸' : m === 'current' ? '●' : '○'
       const markColor = (m: ReturnType<typeof issueMark>) =>
-        m === 'done' ? ('success' as const) : m === 'failed' ? ('error' as const) : m === 'current' ? ('warning' as const) : undefined
+        m === 'done' ? ('success' as const) : m === 'failed' ? ('error' as const) : m === 'current' || m === 'blocked' ? ('warning' as const) : undefined
       const failedIssue = batch.issues.find(i => issueMark(i.status) === 'failed')
-      const doneRows = batch.issues.filter(i => ['done', 'failed'].includes(issueMark(i.status)))
+      const doneRows = batch.issues.filter(i => ['done', 'blocked', 'failed'].includes(issueMark(i.status)))
       const stats = batch.stats ?? {}
       const titleW = summaryTitleWidth(inner)
       const doneStats = doneRows.map(i => stats[i.issue]).filter(st => st !== undefined)

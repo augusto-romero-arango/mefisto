@@ -193,6 +193,48 @@ describe('gate de dependencias por eslabon', () => {
   })
 })
 
+describe('eslabon bloqueado (MEF-ADR-0060 decision 8)', () => {
+  test('no se mergea, la cola sigue, sus dependientes se saltan y el batch sale en 0', async () => {
+    const repo = mefisto()
+    const run = await runMefistoBatch(repo, ['1101', '1102', '1103', '1104'], {
+      gh: fakeGh({ bodies: { '1102': dependsOn('1101'), '1103': dependsOn('1102') }, states: { '1101': 'OPEN', '1102': 'OPEN' } }),
+      guion: { pipeline: { '1101': { exit: 3 } } },
+    })
+    assert.equal(run.code, 0, run.out)
+    assert.deepEqual(pipelineIssues(run), ['1101', '1104'])
+    assert.equal(issueStatus(repo, '1101'), 'bloqueado (PR #2101 draft, sin merge; MEF-ADR-0060)')
+    assert.equal(issueStatus(repo, '1102'), 'saltado: depende de #1101 (bloqueado en este batch)')
+    assert.equal(issueStatus(repo, '1103'), 'saltado: depende de #1102 (fallido en este batch)')
+    assert.ok(issueStatus(repo, '1104').startsWith('completado'))
+    assert.deepEqual(
+      callsOf(run, 'gh').filter((call) => (call.args as string[]).slice(0, 2).join(' ') === 'pr merge').map((call) => (call.args as string[])[2]),
+      ['2104'],
+    )
+    assert.equal(readStatus(repo).state, 'completed')
+    assert.ok(text(run).includes('Bloqueados: 1'))
+    assert.ok(text(run).includes('! 1 issue(s) bloqueados (MEF-ADR-0060): su PR draft espera a un humano.'))
+    assert.match(text(run), /^ {2}#1101 -> PR #2101 \(draft, label bloqueado\)$/m)
+  })
+
+  test('bloqueado sin commits: sin PR, y la cola sigue', async () => {
+    const repo = mefisto()
+    const run = await runMefistoBatch(repo, ['1201', '1202'], { guion: { pipeline: { '1201': { exit: 3, output: 'sin PR\n' } } } })
+    assert.equal(run.code, 0, run.out)
+    assert.equal(issueStatus(repo, '1201'), 'bloqueado (sin PR; MEF-ADR-0060)')
+    assert.match(text(run), /^ {2}#1201 -> sin PR \(el worktree del pipeline conserva su estado\)$/m)
+    assert.deepEqual(pipelineIssues(run), ['1201', '1202'])
+  })
+
+  test('con --stop-on-error un bloqueado aplaza los restantes y el batch sale en 0', async () => {
+    const repo = mefisto()
+    const run = await runMefistoBatch(repo, ['1301', '1302', '1303', '--stop-on-error'], { guion: { pipeline: { '1301': { exit: 3 } } } })
+    assert.equal(run.code, 0, run.out)
+    assert.deepEqual(pipelineIssues(run), ['1301'])
+    for (const issue of ['1302', '1303']) assert.equal(issueStatus(repo, issue), 'aplazado (--stop-on-error tras el bloqueo de #1301)')
+    assert.equal(readStatus(repo).state, 'stopped')
+  })
+})
+
 describe('parada suave', () => {
   test('senal presente antes de arrancar: nada se procesa, todo aplazado y la senal se consume', async () => {
     const repo = mefisto()
@@ -522,7 +564,7 @@ describe('desenlace del sync verificado', () => {
     const run = await runMefistoBatch(repo, ['1'])
     assert.equal(run.code, 0)
     assert.match(text(run), /v main local incluye el merge del PR #1001 \(commit [0-9a-f]{12}\)/)
-    assert.ok(text(run).includes('Total: 1  |  Completados: 1  |  Fallidos: 0  |  Aplazados: 0'))
+    assert.ok(text(run).includes('Total: 1  |  Completados: 1  |  Bloqueados: 0  |  Fallidos: 0  |  Aplazados: 0'))
     const status = readStatus(repo)
     assert.equal(status.pipeline, 'mefisto-batch')
     assert.equal(status.state, 'completed')

@@ -9,7 +9,7 @@ import type { Json } from '../../../../scripts/lib/jq-values.mts'
 
 export interface BatchEntry {
   issue: string
-  /** Texto libre: `pendiente`, `en curso`, `completado (...)`, `ERROR: ...`, `saltado: ...`, `aplazado (...)`. */
+  /** Texto libre: `pendiente`, `en curso`, `completado (...)`, `bloqueado (...)`, `ERROR: ...`, `saltado: ...`, `aplazado (...)`. */
   status: string
   pr: string
   /** Pipeline interno que corrio el issue (MEF-ADR-0059), o vacio antes del despacho. */

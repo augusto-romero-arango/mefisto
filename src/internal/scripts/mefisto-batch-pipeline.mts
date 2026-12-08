@@ -31,6 +31,7 @@ import { appendText, createPipelineLog, runLogged, stripAnsi } from '../../../sc
 import type { LoggedRun } from '../../../scripts/lib/pipeline/pipeline-log.mts'
 import { runStamp } from '../../../scripts/lib/pipeline/pipeline-status.mts'
 import { ensureRepoOnBaseBranch } from './lib/mefisto-base-branch.mts'
+import { BLOCKED_EXIT } from './lib/mefisto-internal-pipeline.mts'
 import {
   executionRootPath,
   materializeExecutionRoot,
@@ -254,6 +255,7 @@ export async function mefistoBatchPipeline(deps: MefistoBatchDeps): Promise<numb
     // --- Loop principal ---
     let completed = 0
     let failed = 0
+    const blockedIssues: string[] = []
     const total = issues.length
     let queue = [...issues]
 
@@ -345,6 +347,21 @@ export async function mefistoBatchPipeline(deps: MefistoBatchDeps): Promise<numb
       if (issueHoldSeconds > 0) {
         totalHoldSeconds += issueHoldSeconds
         log.log(`Issue #${issue}: ${fmtHoldDuration(issueHoldSeconds)} en espera (hold) durante este eslabon`)
+      }
+
+      // Bloqueado (MEF-ADR-0060 decision 8): su PR draft no se mergea y la cola sigue.
+      if (pipelineExit === BLOCKED_EXIT) {
+        const draft = /[0-9]+$/.exec(firstPullRequestUrl(stripAnsi(readFileSync(issueLog, 'utf8'))))?.[0] ?? ''
+        if (draft.length > 0) setPr(tracker, issue, draft)
+        setStatus(tracker, issue, `bloqueado (${draft.length > 0 ? `PR #${draft} draft, sin merge` : 'sin PR'}; MEF-ADR-0060)${heldNote}`)
+        blockedIssues.push(issue)
+        log.warn(`Issue #${issue} bloqueado (MEF-ADR-0060): ${draft.length > 0 ? `PR #${draft} draft, sin merge` : 'sin PR'}. Log: ${issueLog}`)
+        if (stopOnError) {
+          log.warn(`--stop-on-error: el bloqueo de #${issue} aplaza los eslabones restantes.`)
+          for (const rest of issues.slice(current)) setStatus(tracker, rest, `aplazado (--stop-on-error tras el bloqueo de #${issue})`)
+          break
+        }
+        continue
       }
 
       if (pipelineExit !== 0) {
@@ -470,13 +487,24 @@ export async function mefistoBatchPipeline(deps: MefistoBatchDeps): Promise<numb
     writeBatchStatus(haveErrors ? 'failed' : deferred.length > 0 ? 'stopped' : 'completed')
 
     out('\n')
-    out(`  Total: ${total}  |  ${green}Completados: ${completed}${reset}  |  ${red}Fallidos: ${failed}${reset}  |  ${yellow}Aplazados: ${deferred.length}${reset}\n`)
+    out(
+      `  Total: ${total}  |  ${green}Completados: ${completed}${reset}  |  ${yellow}Bloqueados: ${blockedIssues.length}${reset}  |  ${red}Fallidos: ${failed}${reset}  |  ${yellow}Aplazados: ${deferred.length}${reset}\n`,
+    )
     out(`  Log: ${logFileAbs}\n`)
     out('\n')
 
     // Informativo: nunca cambia fallidos ni el codigo de salida.
     if (totalHoldSeconds > 0) {
       out(`  Tiempo total en espera (hold): ${fmtHoldDuration(totalHoldSeconds)}\n`)
+      out('\n')
+    }
+
+    if (blockedIssues.length > 0) {
+      log.warn(`${blockedIssues.length} issue(s) bloqueados (MEF-ADR-0060): su PR draft espera a un humano.`)
+      for (const issue of blockedIssues) {
+        const pr = getPr(tracker, issue)
+        out(`  #${issue} -> ${pr.length > 0 ? `PR #${pr} (draft, label bloqueado)` : 'sin PR (el worktree del pipeline conserva su estado)'}\n`)
+      }
       out('\n')
     }
 
