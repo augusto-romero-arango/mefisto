@@ -14,6 +14,15 @@ const fixture = (name: string): string => readFileSync(join(FIXTURES, name), 'ut
 const ISSUE = '# Issue #42: Agregar suma\n\n## Criterios de aceptacion\n\n- suma dos enteros'
 const BASE = { projectName: 'mefisto', issue: '42', issueContext: ISSUE, timeout: '1800' }
 const STAGE = { seconds: '125', holdSeconds: 0, resumed: false, summary: 'resumen' }
+const STAGE3 = {
+  ...BASE,
+  snapshot: 'b'.repeat(40),
+  head: 'c'.repeat(40),
+  diffStat: ' src/internal/scripts/lib/suma.mts | 3 +++',
+  diffNameStatus: 'A\tsrc/internal/scripts/lib/suma.mts',
+  testFiles: ['.claude/scripts/tests/suma.test.mts'],
+  blockage: null,
+}
 
 const CASES: Record<string, () => string> = {
   'stage-1-test-writer.prompt.txt': () => tddStage1Prompt({ ...BASE, isRefactor: false }),
@@ -24,15 +33,24 @@ const CASES: Record<string, () => string> = {
       redHead: 'a'.repeat(40),
       testFiles: ['.claude/scripts/tests/suma.test.mts'],
       redTests: '- .claude/scripts/tests/suma.test.mts :: suma dos enteros -- no implementado',
+      preexistingRed: '',
     }),
-  'stage-3-reviewer.prompt.txt': () =>
-    tddStage3Prompt({
+  'stage-2-implementer-preexistentes.prompt.txt': () =>
+    tddStage2Prompt({
       ...BASE,
-      snapshot: 'b'.repeat(40),
-      head: 'c'.repeat(40),
-      diffStat: ' src/internal/scripts/lib/suma.mts | 3 +++',
-      diffNameStatus: 'A\tsrc/internal/scripts/lib/suma.mts',
+      redHead: 'a'.repeat(40),
       testFiles: ['.claude/scripts/tests/suma.test.mts'],
+      redTests: '- .claude/scripts/tests/suma.test.mts :: suma dos enteros -- no implementado',
+      preexistingRed: '- .claude/scripts/tests/calculo.test.mts :: suma redondea -- no implementado',
+    }),
+  'stage-3-reviewer.prompt.txt': () => tddStage3Prompt(STAGE3),
+  'stage-3-reviewer-bloqueo.prompt.txt': () =>
+    tddStage3Prompt({
+      ...STAGE3,
+      blockage: {
+        report: '## Bloqueo\nEl test exige un archivo que el pipeline borra al terminar.\n',
+        failing: '- .claude/scripts/tests/suma.test.mts :: suma dos enteros -- esperado 3',
+      },
     }),
   'pr-body.txt': () =>
     tddPullRequestBody({
@@ -42,6 +60,7 @@ const CASES: Record<string, () => string> = {
       gates: ['- Rojo (stage 1): 1 de 1 tests en rojo (1 s)', '- Suite completa: 10 tests en verde (40 s)'],
       reviewerTests: ['.claude/scripts/tests/suma.test.mts'],
       preexisting: ['src/runtime/tests/roto.test.mts :: roto en main'],
+      blockageResolved: '## Bloqueo\nEl test exigia lo imposible.\n\n## Resolucion del reviewer\n- suma.test.mts: caso (b), se corrigio el esperado.\n',
       commits: 'abc1234 test(#42): suma (fase roja)',
       metricsTable: '| tabla |',
       reference: 'Closes',
@@ -62,12 +81,13 @@ describe('textos del pipeline TDD contra sus fixtures', () => {
       gates: ['- Suite completa: 1 tests en verde (1 s)'],
       reviewerTests: [],
       preexisting: [],
+      blockageResolved: null,
       commits: 'abc',
       metricsTable: '| t |',
       reference: 'Refs',
       issue: '7',
     })
-    assert.doesNotMatch(body, /Tests modificados|Rojos preexistentes/)
+    assert.doesNotMatch(body, /Tests modificados|Rojos preexistentes|Bloqueo del implementer/)
     assert.match(body, /Refs #7$/)
   })
 })

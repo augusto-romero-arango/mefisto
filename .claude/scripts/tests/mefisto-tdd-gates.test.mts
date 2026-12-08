@@ -11,6 +11,7 @@ import {
   suiteSurvivors,
   testLossGate,
   testsUntouchedGate,
+  untouchedRed,
 } from '../../../src/internal/scripts/lib/mefisto-tdd-gates.mts'
 import type { TestCase, TestRun } from '../../../src/internal/scripts/lib/mefisto-test-run.mts'
 
@@ -58,25 +59,62 @@ describe('redGate: el test-writer deja al menos un rojo legitimo', () => {
 
 describe('greenGate: el verde dirigido', () => {
   test('todo en verde pasa; skip y todo no lo rompen', () => {
-    assert.deepEqual(greenGate(runOf([ok('a'), { file: F, name: 's', outcome: 'skip' }, { file: F, name: 't', outcome: 'todo' }]), null), {
+    assert.deepEqual(greenGate(runOf([ok('a'), { file: F, name: 's', outcome: 'skip' }, { file: F, name: 't', outcome: 'todo' }])), {
       kind: 'passed',
     })
   })
 
   test('cualquier fallo o cancelacion queda rojo, con los casos', () => {
     const cancelled: TestCase = { file: F, name: 'c', outcome: 'cancelled' }
-    const verdict = greenGate(runOf([ok('a'), red('b', 'load'), cancelled]), null)
+    const verdict = greenGate(runOf([ok('a'), red('b', 'load'), cancelled]))
     assert.equal(verdict.kind, 'red')
     assert.deepEqual(verdict.kind === 'red' ? verdict.failing.map((each) => each.name) : [], ['b', 'c'])
   })
 
-  test('el reporte de bloqueo del implementer manda sobre los resultados', () => {
-    assert.deepEqual(greenGate(runOf([ok('a')]), '## Bloqueo\nno llego a verde\n'), { kind: 'blocked', report: '## Bloqueo\nno llego a verde\n' })
+  test('con tests en rojo, el reporte de bloqueo del implementer los lleva al reviewer', () => {
+    const report = '## Bloqueo\nno llego a verde\n'
+    const verdict = greenGate(runOf([ok('a'), red('b', 'assertion')]), { report })
+    assert.equal(verdict.kind, 'blocked')
+    assert.equal(verdict.kind === 'blocked' ? verdict.report : '', report)
+    assert.deepEqual(verdict.kind === 'blocked' ? verdict.failing.map((each) => each.name) : [], ['b'])
+  })
+
+  test('en verde, un reporte de bloqueo no cuenta: los tests mandan', () => {
+    assert.deepEqual(greenGate(runOf([ok('a')]), { report: '## Bloqueo\nviejo\n' }), { kind: 'passed' })
+  })
+
+  test('si todos los rojos son de archivos de test que la corrida no toco, son preexistentes', () => {
+    const verdict = greenGate(runOf([ok('a'), red('viejo', 'assertion', G)]), { changed: [F, 'src/internal/scripts/lib/x.mts'] })
+    assert.equal(verdict.kind, 'preexisting')
+    assert.deepEqual(verdict.kind === 'preexisting' ? verdict.failing.map((each) => each.name) : [], ['viejo'])
+  })
+
+  test('un rojo en un archivo de test de la corrida sigue siendo rojo aunque haya preexistentes', () => {
+    const verdict = greenGate(runOf([red('nuevo', 'assertion'), red('viejo', 'assertion', G)]), { changed: [F] })
+    assert.equal(verdict.kind, 'red')
+  })
+
+  test('sin rutas cambiadas no se clasifica nada como preexistente', () => {
+    assert.equal(greenGate(runOf([red('viejo', 'assertion', G)])).kind, 'red')
   })
 
   test('una corrida cortada o vacia no es verde', () => {
-    assert.deepEqual(greenGate(runOf([ok('a')], false), null), { kind: 'incomplete' })
-    assert.deepEqual(greenGate(runOf([]), null), { kind: 'incomplete' })
+    assert.deepEqual(greenGate(runOf([ok('a')], false), { report: 'x' }), { kind: 'incomplete' })
+    assert.deepEqual(greenGate(runOf([])), { kind: 'incomplete' })
+  })
+})
+
+describe('untouchedRed: tests preexistentes en rojo', () => {
+  test('devuelve los rojos de archivos fuera de las rutas cambiadas', () => {
+    const run = runOf([ok('a', G), red('nuevo', 'error'), red('viejo', 'assertion', G), { file: G, name: 'cancelado', outcome: 'cancelled' }])
+    assert.deepEqual(
+      untouchedRed(run, [F]).map((each) => each.name),
+      ['viejo', 'cancelado'],
+    )
+  })
+
+  test('sin rojos fuera de lo cambiado devuelve una lista vacia', () => {
+    assert.deepEqual(untouchedRed(runOf([red('nuevo', 'error'), ok('a', G)]), [F]), [])
   })
 })
 

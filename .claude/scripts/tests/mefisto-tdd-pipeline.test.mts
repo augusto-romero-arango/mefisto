@@ -226,18 +226,81 @@ describe('gates del implementer', () => {
     assert.deepEqual(run.agents, ['mefisto-test-writer', 'mefisto-implementer'])
   })
 
-  test('el reporte de bloqueo aborta con su contenido', async () => {
-    const run = await runTdd(newTddRepo(), [TEST_WRITER, { files: { '.mefisto/pipeline/blockage-report.md': '## Bloqueo\nno llego\n' } }])
-    assert.notEqual(run.code, 0)
-    assert.match(run.err, /reporto un bloqueo/)
-    assert.match(run.err, /no llego/)
-  })
-
   test('dejar el test en rojo aborta en el verde dirigido', async () => {
     const run = await runTdd(newTddRepo(), [TEST_WRITER, { files: { 'changelog.d/42.added.md': '- x\n' }, commit: 'nada' }])
     assert.notEqual(run.code, 0)
     assert.match(run.err, /verde dirigido tiene tests en rojo/)
     assert.match(run.err, /suma dos enteros -- no implementado/)
+  })
+})
+
+describe('bloqueos del implementer: los resuelve el reviewer', () => {
+  const BLOCKED: GuionStep = {
+    files: { 'changelog.d/42.added.md': '- suma\n', '.mefisto/pipeline/blockage-report.md': '## Bloqueo\nel test exige algo imposible\n' },
+    commit: 'avance parcial',
+  }
+
+  test('el reporte de bloqueo sigue al reviewer, que lo recibe en su prompt', async () => {
+    const run = await runTdd(newTddRepo(), [TEST_WRITER, BLOCKED, IMPLEMENTER])
+    assert.equal(run.code, 0, run.out + run.err)
+    assert.deepEqual(run.agents, ['mefisto-test-writer', 'mefisto-implementer', 'mefisto-reviewer'])
+    const reviewerPrompt = run.prompts[2] ?? ''
+    assert.match(reviewerPrompt, /BLOQUEO HEREDADO DEL IMPLEMENTER/)
+    assert.match(reviewerPrompt, /el test exige algo imposible/)
+    assert.match(reviewerPrompt, /suma dos enteros -- no implementado/)
+  })
+
+  test('si el reviewer lo resuelve, el PR registra el bloqueo y su resolucion', async () => {
+    const run = await runTdd(newTddRepo(), [TEST_WRITER, BLOCKED, IMPLEMENTER])
+    assert.equal(run.code, 0, run.out + run.err)
+    const body = prBody(run.gh)
+    assert.match(body, /^- Bloqueo \(stage 2\): el implementer reporto un bloqueo con 1 tests en rojo; sigue al reviewer/m)
+    assert.match(body, /^- Bloqueo resuelto por el reviewer \(stage 3\)/m)
+    assert.match(body, /### Bloqueo del implementer resuelto por el reviewer[\s\S]*el test exige algo imposible/)
+  })
+
+  test('si el bloqueo persiste tras el reviewer, aborta sin PR y muestra el reporte', async () => {
+    const run = await runTdd(newTddRepo(), [TEST_WRITER, BLOCKED, REVIEWER])
+    assert.notEqual(run.code, 0)
+    assert.match(run.err, /El bloqueo del implementer persiste tras el reviewer/)
+    assert.match(run.err, /el test exige algo imposible/)
+    assert.match(run.err, /suma dos enteros/)
+    assert.equal(
+      run.gh.calls.some((args) => args[0] === 'pr' && args[1] === 'create'),
+      false,
+    )
+  })
+})
+
+describe('tests preexistentes que el issue vuelve obsoletos', () => {
+  const SALUDO = 'src/internal/scripts/lib/saludo.mts'
+  const SALUDO_TEST = '.claude/scripts/tests/saludo.test.mts'
+  const NUEVO_TEST = '.claude/scripts/tests/saludo-nuevo.test.mts'
+  const testOf = (expected: string): string =>
+    `import assert from 'node:assert/strict'\nimport { test } from 'node:test'\nimport { saludo } from '../../../src/internal/scripts/lib/saludo.mts'\ntest('saluda con ${expected}', () => assert.equal(saludo(), '${expected}'))\n`
+  const repoWithSaludo = (): Mefisto =>
+    newTddRepo({ [SALUDO]: "export const saludo = (): string => 'hola'\n", [SALUDO_TEST]: testOf('hola') })
+  const RED_SALUDO: GuionStep = {
+    files: { [SALUDO]: "export function saludo(): string {\n  throw new Error('no implementado')\n}\n", [NUEVO_TEST]: testOf('buenas') },
+    commit: 'test(#42): saludo nuevo (fase roja)',
+  }
+  const IMPL_SALUDO: GuionStep = {
+    files: { [SALUDO]: "export const saludo = (): string => 'buenas'\n", 'changelog.d/42.changed.md': '- saludo\n' },
+    commit: 'saludar con buenas',
+  }
+
+  test('el stage 1 avisa al implementer de los tests preexistentes que quedaron en rojo', async () => {
+    const run = await runTdd(repoWithSaludo(), [RED_SALUDO, { status: 'failed' }])
+    assert.match(run.prompts[1] ?? '', /TESTS PREEXISTENTES EN ROJO[\s\S]*saludo\.test\.mts :: saluda con hola/)
+  })
+
+  test('si solo quedan en rojo tests que la corrida no toco, el pipeline reporta el bloqueo y sigue al reviewer', async () => {
+    const run = await runTdd(repoWithSaludo(), [RED_SALUDO, IMPL_SALUDO, { files: { [SALUDO_TEST]: testOf('buenas') }, commit: 'actualizar el test obsoleto' }])
+    assert.equal(run.code, 0, run.out + run.err)
+    assert.match(run.prompts[2] ?? '', /BLOQUEO HEREDADO DEL IMPLEMENTER[\s\S]*saludo\.test\.mts :: saluda con hola/)
+    const body = prBody(run.gh)
+    assert.match(body, /^- Bloqueo \(stage 2\): 1 tests preexistentes en rojo; sigue al reviewer/m)
+    assert.match(body, /### Tests modificados por el reviewer\n\n- \.claude\/scripts\/tests\/saludo\.test\.mts/)
   })
 })
 

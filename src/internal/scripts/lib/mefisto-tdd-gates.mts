@@ -84,3 +84,7 @@ export function classifyPreexisting(survivors: readonly TestCase[], main: Readon
   }
   return { preexisting, regressions }
 }
+
+export function untouchedRed(_run: TestRun, _changed: readonly string[]): TestCase[] {
+  throw new Error('no implementado')
+}
