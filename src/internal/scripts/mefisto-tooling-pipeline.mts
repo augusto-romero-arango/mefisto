@@ -9,7 +9,8 @@
 //   mefisto-tooling-pipeline.mts 42 --timeouts 'writer=3600'   timeout por stage (MEF-ADR-0059)
 //   mefisto-tooling-pipeline.mts 42 --variant experimento-a    corrida paralela del mismo issue: sin PR, rama local
 //
-// Ciclo: issue -> worktree -> writer -> reviewer -> sync con main -> PR -> limpieza. Solo modifica
+// Ciclo: issue -> worktree -> writer -> reviewer -> sync con main -> PR -> limpieza. Un gate que
+// falla da un turno correctivo y, si persiste, la corrida termina como PR draft bloqueado (MEF-ADR-0060). Solo modifica
 // archivos no ejecutables del propio plugin (docs, ADRs, agentes, comandos, config): el codigo va por
 // mefisto-tdd-pipeline.mts (MEF-ADR-0059); no corre dotnet ni terraform. El motor comun con el pipeline TDD
 // vive en lib/mefisto-internal-pipeline.mts.
@@ -28,7 +29,7 @@ import { runInternalPipeline } from './lib/mefisto-internal-pipeline.mts'
 import type { InternalPipelineDeps, InternalPipelineSpec, StageContext, StageReport } from './lib/mefisto-internal-pipeline.mts'
 import { isExecutablePath } from './lib/mefisto-test-paths.mts'
 import { WRITER_CHANGE_PATHS } from './lib/mefisto-tooling-records.mts'
-import { pullRequestBody, stage1Prompt, stage2Prompt } from './lib/mefisto-tooling-texts.mts'
+import { correctionPrompt, pullRequestBody, stage1Prompt, stage2Prompt } from './lib/mefisto-tooling-texts.mts'
 
 export { resolveStageEffort, runnerCommand } from './lib/mefisto-internal-pipeline.mts'
 export type { StageEffortRequest } from './lib/mefisto-internal-pipeline.mts'
@@ -42,20 +43,39 @@ const NO_REPORT: StageReport = { seconds: '', holdSeconds: 0, resumed: false, su
 const lines = (text: string): string[] => text.split('\n').filter((line) => line.length > 0)
 
 /**
- * Frontera de MEF-ADR-0059: el codigo entra por TDD. Sin los merges, lo que trae un sync con main
- * de una corrida anterior no cuenta como cambio del agente al retomar.
+ * Frontera de MEF-ADR-0059: el codigo entra por TDD. El pipeline revierte el codigo y da un turno
+ * correctivo; si persiste, degrada (MEF-ADR-0060). Sin los merges, lo que trae un sync con main de
+ * una corrida anterior no cuenta como cambio del agente al retomar.
  */
-function docsOnlyGate(ctx: StageContext, stage: string, role: string): void {
-  const changed = new Set([
-    ...lines(ctx.worktreeGit(['log', '--no-merges', '--format=', '--name-only', `${ctx.snapshot}..HEAD`])),
-    ...lines(ctx.worktreeGit(['diff', '--name-only', 'HEAD'])),
-    ...lines(ctx.worktreeGit(['ls-files', '--others', '--exclude-standard'])),
-  ])
-  const code = [...changed].filter(isExecutablePath).sort()
-  if (code.length === 0) return
-  ctx.abort(
-    `Stage ${stage} fallido: el ${role} toco codigo ejecutable y /mefisto-tooling solo acepta cambios no ejecutables:\n${code.map((path) => `  - ${path}`).join('\n')}\nEl cambio requiere /mefisto-implement: etiqueta el issue con tipo:feature o tipo:refactor.`,
+async function docsOnlyGate(ctx: StageContext, stage: string, role: string): Promise<void> {
+  const result = await ctx.corrected(
+    {
+      gate: 'solo-docs',
+      label: 'Solo no ejecutable',
+      stage,
+      role,
+      task: 'el pipeline ya revirtio ese codigo. Termina el issue sin tocar archivos ejecutables; si no se puede, no lo intentes y dilo en tu resumen: el issue necesita tipo:feature o tipo:refactor y /mefisto-implement.',
+    },
+    () => {
+      // Lo que el pipeline ya revirtio no cuenta: solo lo que sigue distinto del snapshot.
+      const net = new Set(lines(ctx.worktreeGit(['diff', '--name-only', ctx.snapshot, 'HEAD'])))
+      const changed = new Set([
+        ...lines(ctx.worktreeGit(['log', '--no-merges', '--format=', '--name-only', `${ctx.snapshot}..HEAD`])).filter((path) => net.has(path)),
+        ...lines(ctx.worktreeGit(['diff', '--name-only', 'HEAD'])),
+        ...lines(ctx.worktreeGit(['ls-files', '--others', '--exclude-standard'])),
+      ])
+      const code = [...changed].filter(isExecutablePath).sort()
+      if (code.length === 0) return { ok: true, line: '' }
+      ctx.restorePaths(ctx.snapshot, code, `mefisto-tooling(#${ctx.issue}): revertir codigo ejecutable`)
+      return {
+        ok: false,
+        evidence: `El ${role} toco codigo ejecutable y /mefisto-tooling solo acepta cambios no ejecutables; el pipeline lo revirtio:\n${code.map((path) => `  - ${path}`).join('\n')}`,
+      }
+    },
   )
+  if (!result.ok) {
+    ctx.degrade(`Stage ${stage}: ${result.evidence}\nEl cambio requiere /mefisto-implement: etiqueta el issue con tipo:feature o tipo:refactor.`)
+  }
 }
 
 export const TOOLING_PIPELINE: InternalPipelineSpec = {
@@ -67,7 +87,7 @@ export const TOOLING_PIPELINE: InternalPipelineSpec = {
   ],
   mergeRole: 'writer',
   stages: async (ctx) => {
-    const { log, abort, worktree, snapshot, issue } = ctx
+    const { log, worktree, snapshot, issue } = ctx
 
     // --- Stage 1: writer ---
     if (ctx.fromStage <= 1) {
@@ -78,15 +98,22 @@ export const TOOLING_PIPELINE: InternalPipelineSpec = {
         stage1Prompt({ projectName: ctx.projectName, issue, issueContext: ctx.issueContext, timeout: ctx.timeoutOf('writer') }),
       )
 
-      const committed = ctx.run('git', ['-C', worktree, 'diff', '--quiet', snapshot, 'HEAD']).status !== 0
-      const pending = chomp(ctx.run('git', ['-C', worktree, 'status', '--porcelain', '--', ...WRITER_CHANGE_PATHS]).stdout).length > 0
-      if (!committed && !pending) {
-        abort(
-          `El writer no genero ningun cambio. Revisa el log: ${join(ctx.logDir, `mefisto-tooling-stage-1-writer-${ctx.timestamp}-issue-${ctx.issueLogTag}.log`)}`,
-        )
-      }
-      if (ctx.scopeViolated()) abort('Stage 1 fallido: el writer toco archivos fuera del scope de Mefisto.')
-      docsOnlyGate(ctx, '1', 'writer')
+      const changes = await ctx.corrected(
+        { gate: 'cambios', label: 'Sin cambios', stage: '1', role: 'writer', task: 'implementa lo que pide el issue: tu stage no dejo ningun cambio.' },
+        () => {
+          const committed = ctx.run('git', ['-C', worktree, 'diff', '--quiet', snapshot, 'HEAD']).status !== 0
+          const pending = chomp(ctx.run('git', ['-C', worktree, 'status', '--porcelain', '--', ...WRITER_CHANGE_PATHS]).stdout).length > 0
+          return committed || pending
+            ? { ok: true, line: '' }
+            : {
+                ok: false,
+                evidence: `El writer no genero ningun cambio. Revisa el log: ${join(ctx.logDir, `mefisto-tooling-stage-1-writer-${ctx.timestamp}-issue-${ctx.issueLogTag}.log`)}`,
+              }
+        },
+      )
+      if (!changes.ok) ctx.degrade(changes.evidence)
+      await ctx.scopeGate('1', 'writer')
+      await docsOnlyGate(ctx, '1', 'writer')
       await ctx.runNeutralityGate('1', 'writer')
       ctx.autoCommit('writer', `mefisto-tooling(#${issue}): implementacion`)
 
@@ -108,8 +135,8 @@ export const TOOLING_PIPELINE: InternalPipelineSpec = {
         timeout: ctx.timeoutOf('reviewer'),
       })
       const outcome = await ctx.runAgent('2', 'reviewer', prompt)
-      if (ctx.scopeViolated()) abort('Stage 2 fallido: el reviewer toco archivos fuera del scope de Mefisto.')
-      docsOnlyGate(ctx, '2', 'reviewer')
+      await ctx.scopeGate('2', 'reviewer')
+      await docsOnlyGate(ctx, '2', 'reviewer')
       await ctx.runNeutralityGate('2', 'reviewer')
       ctx.autoCommit('reviewer', `mefisto-tooling(#${issue}): revision y correcciones`)
 
@@ -117,10 +144,13 @@ export const TOOLING_PIPELINE: InternalPipelineSpec = {
       log.success('Stage 2 completado')
     }
   },
-  prBody: ({ stages, commits, metricsTable, reference, issue }) =>
+  correctionPrompt,
+  prBody: ({ stages, blocked, corrections, commits, metricsTable, reference, issue }) =>
     pullRequestBody({
       writer: stages.get('writer') ?? NO_REPORT,
       reviewer: stages.get('reviewer') ?? NO_REPORT,
+      blocked,
+      corrections,
       commits,
       metricsTable,
       reference,

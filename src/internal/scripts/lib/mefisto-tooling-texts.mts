@@ -9,11 +9,11 @@ import { formatMinutes } from '../../../../scripts/lib/pipeline/pipeline-pr.mts'
  * literales que persiguen las reglas del gate: este archivo vive bajo su alcance.
  */
 export const NEUTRALITY_RUNTIME_BLOCK = `NEUTRALIDAD DE RUNTIME:
-Un gate de cierre de stage (reglas R1-R3 de src/internal/scripts/mefisto-neutrality-gate.mts) escanea src/internal/** y los scripts de nivel superior de .claude/scripts/ con grep sobre texto crudo: mencionar un literal prohibido en un comentario, un string o en prosa cuenta igual que usarlo, incluso cuando la frase lo niega o lo desaconseja. Una sola fuga aborta la corrida entera al cierre del stage y se pierde todo el trabajo hecho hasta ahi, asi que revisa el texto que escribes antes de darlo por cerrado. La lista exacta de literales por regla esta en la cabecera de ese script -- R1: alias/ids de modelo y claves de permiso crudas de un runtime concreto; R2: invocaciones directas del CLI de un runtime concreto; R3: rutas y variables de entorno propias de un runtime concreto. Los pocos archivos que hoy los nombran pasan por una excepcion nominal en src/internal/contract/neutrality-allowlist.json, con un motivo que justifica por que esa mencion es correcta y permanente en ese archivo puntual; su fraseo no es un patron replicable en un archivo nuevo. Para referirte a cualquiera de esos conceptos en prosa neutral, cita MEF-ADR-0050 (nunca con variables de entorno ni rutas de un runtime concreto). No resuelvas una fuga anadiendo una excepcion nueva a esa allowlist: registrar una excepcion nueva y usarla son dos PRs distintos, y este no es el de registro (MEF-ADR-0019 seccion E).`
+Un gate de cierre de stage (reglas R1-R3 de src/internal/scripts/mefisto-neutrality-gate.mts) escanea src/internal/** y los scripts de nivel superior de .claude/scripts/ con grep sobre texto crudo: mencionar un literal prohibido en un comentario, un string o en prosa cuenta igual que usarlo, incluso cuando la frase lo niega o lo desaconseja. Una fuga que sobreviva al unico turno correctivo deja la corrida como PR draft con el label bloqueado (MEF-ADR-0060), asi que revisa el texto que escribes antes de darlo por cerrado. La lista exacta de literales por regla esta en la cabecera de ese script -- R1: alias/ids de modelo y claves de permiso crudas de un runtime concreto; R2: invocaciones directas del CLI de un runtime concreto; R3: rutas y variables de entorno propias de un runtime concreto. Los pocos archivos que hoy los nombran pasan por una excepcion nominal en src/internal/contract/neutrality-allowlist.json, con un motivo que justifica por que esa mencion es correcta y permanente en ese archivo puntual; su fraseo no es un patron replicable en un archivo nuevo. Para referirte a cualquiera de esos conceptos en prosa neutral, cita MEF-ADR-0050 (nunca con variables de entorno ni rutas de un runtime concreto). No resuelvas una fuga anadiendo una excepcion nueva a esa allowlist: registrar una excepcion nueva y usarla son dos PRs distintos, y este no es el de registro (MEF-ADR-0019 seccion E).`
 
 /** Frontera de MEF-ADR-0059: lo que el gate docs-only de cada stage hace cumplir. */
 export const DOCS_ONLY_BLOCK = `FRONTERA DOCS-ONLY (MEF-ADR-0059):
-Este pipeline solo acepta cambios NO ejecutables: Markdown (docs, ADRs, agentes, comandos, skills), fragmentos de changelog.d/, bitacora y JSON de configuracion. No crees, edites ni borres archivos .mts, .ts, .tsx, .mjs, .js, .cjs ni .cts, ni nada bajo src/internal/githooks/; eso incluye tests y helpers de test. Un gate al cierre de cada stage aborta la corrida si el diff toca codigo ejecutable. Si el issue no se puede resolver sin tocar codigo, no lo intentes: dilo en tu resumen de stage, porque necesita tipo:feature o tipo:refactor y entra por /mefisto-implement.`
+Este pipeline solo acepta cambios NO ejecutables: Markdown (docs, ADRs, agentes, comandos, skills), fragmentos de changelog.d/, bitacora y JSON de configuracion. No crees, edites ni borres archivos .mts, .ts, .tsx, .mjs, .js, .cjs ni .cts, ni nada bajo src/internal/githooks/; eso incluye tests y helpers de test. Un gate al cierre de cada stage revierte el codigo ejecutable que toques y te da un turno correctivo; si el issue lo necesita, la corrida termina como PR draft con el label bloqueado (MEF-ADR-0060). Si el issue no se puede resolver sin tocar codigo, no lo intentes: dilo en tu resumen de stage, porque necesita tipo:feature o tipo:refactor y entra por /mefisto-implement.`
 
 /**
  * Reemplaza cada aparicion literal de `placeholder`, como `${prompt//\$X/$X}` de bash: sin
@@ -89,7 +89,7 @@ Instrucciones:
    - Crea 'changelog.d/${input.issue}.<categoria>.md' con una o mas lineas '- texto de la entrada' en estilo Keep a Changelog, donde <categoria> es 'added' (funcionalidad nueva), 'changed' (cambio de comportamiento), 'fixed' (bug) o 'removed' (eliminacion).
    - Si el issue anade o enmienda un ADR (docs/adr/), crea ademas 'changelog.d/${input.issue}.adr-index.md' con la fila '| <Tema del ADR> | MEF-ADR-XXXX |' lista para insertarse en la tabla de indice de CLAUDE.md.
    - Ve changelog.d/README.md para el formato completo y ejemplos.
-   Excepcion: si el cambio toca exclusivamente bitacora (docs/bitacora/**) u otros archivos de gobierno no notables (README.md, CLAUDE.md, .gitignore), omite el fragmento. Un gate del pipeline aborta el PR si un cambio notable llega sin fragmento en changelog.d/.
+   Excepcion: si el cambio toca exclusivamente bitacora (docs/bitacora/**) u otros archivos de gobierno no notables (README.md, CLAUDE.md, .gitignore), omite el fragmento. Un gate del pipeline devuelve el stage con un turno correctivo si un cambio notable llega sin fragmento en changelog.d/.
 6. Al terminar, escribe un resumen de lo que hiciste en .mefisto/pipeline/summaries/stage-1-writer.md`
   return substitute(template, '$ISSUE_CONTEXT', input.issueContext)
 }
@@ -191,7 +191,7 @@ ${input.remedy}
 
 Tu tarea: corrige EXACTAMENTE esas lineas, y solo esas. No reformules nada que el gate no haya senalado, no toques src/internal/contract/neutrality-allowlist.json (registrar una excepcion ahi es un PR previo y distinto, ver MEF-ADR-0019 seccion E) y no cambies ninguna regla del propio gate. Cuando termines, deja la correccion comiteada con un mensaje descriptivo.
 
-Este es el UNICO intento de correccion: si el gate sigue en rojo despues de ti, el stage aborta y se pierde todo el trabajo de la corrida. Relee lo que escribas antes de cerrarlo.
+Este es el UNICO intento de correccion: si el gate sigue en rojo despues de ti, la corrida termina como PR draft con el label bloqueado (MEF-ADR-0060). Relee lo que escribas antes de cerrarlo.
 
 ${NEUTRALITY_RUNTIME_BLOCK}
 
@@ -229,9 +229,85 @@ export interface StageSummary {
   summary: string
 }
 
+/** Un turno correctivo y su resultado, para la tabla del PR (MEF-ADR-0060). */
+export interface CorrectionRow {
+  gate: string
+  stage: string
+  role: string
+  result: 'corregido' | 'persiste'
+}
+
+/** Seccion `### Turnos correctivos` del PR; vacia sin turnos. */
+export function correctionsSection(rows: readonly CorrectionRow[]): string[] {
+  if (rows.length === 0) return []
+  return [
+    '### Turnos correctivos',
+    '',
+    '| Gate | Stage | Agente | Resultado |',
+    '|---|---|---|---|',
+    ...rows.map((row) => `| ${row.gate} | ${row.stage} | ${row.role} | ${row.result} |`),
+    '',
+  ]
+}
+
+/** Cabecera `## Bloqueo` de un PR draft `bloqueado`; vacia si la corrida se completo. */
+export function blockedSection(pipeline: string, blocked: string | null): string[] {
+  if (blocked === null) return []
+  return [
+    '## Bloqueo',
+    '',
+    blocked.replace(/\n+$/, ''),
+    '',
+    `Pipeline ${pipeline} bloqueado (MEF-ADR-0060): este PR draft requiere a un humano antes de mergearse.`,
+    '',
+  ]
+}
+
+export interface CorrectionPromptInput {
+  projectName: string
+  issue: string
+  issueContext: string
+  timeout: string
+  role: string
+  stage: string
+  /** Nombre del gate, como en la tabla del PR. */
+  gate: string
+  evidence: string
+  task: string
+}
+
+/** Turno correctivo de un gate del pipeline de tooling (MEF-ADR-0060 decision 1). */
+export function correctionPrompt(input: CorrectionPromptInput): string {
+  const summary = input.role === 'writer' ? '1-writer' : '2-reviewer'
+  return `Estas en el worktree de un stage de tooling del repo de Mefisto (${input.projectName}) ya en curso (issue #${input.issue}). Eres el ${input.role}.
+
+Contexto del issue:
+
+${input.issueContext}
+
+TURNO CORRECTIVO (MEF-ADR-0060): el gate "${input.gate}" fallo al cerrar el stage ${input.stage}. Es tu unico intento para este gate: si persiste, la corrida termina como PR draft con el label bloqueado.
+
+Evidencia del gate:
+
+${input.evidence.replace(/\n+$/, '')}
+
+Tu tarea: ${input.task}
+
+Corrige solo lo que la evidencia senala; no rehagas el resto del stage. Deja la correccion comiteada con un mensaje descriptivo en espanol.
+
+${NEUTRALITY_RUNTIME_BLOCK}
+
+CONTEXTO DE EJECUCION: modo no-interactivo, sin humano al otro lado. Nadie puede aprobar, confirmar ni responder preguntas. PROHIBIDO hacer 'git push' o 'gh pr create' (ni ninguna operacion de publicacion de rama/PR): eso sigue siendo responsabilidad exclusiva del pipeline, nunca tuya.
+
+Al terminar, agrega a .mefisto/pipeline/summaries/stage-${summary}.md una seccion "## Turno correctivo: ${input.gate}" con lo que cambiaste y por que.`
+}
+
 export interface PullRequestBodyInput {
   writer: StageSummary
   reviewer: StageSummary
+  /** Motivo de la degradacion, o null si la corrida se completo. */
+  blocked: string | null
+  corrections: readonly CorrectionRow[]
   /** `git log --oneline` de la rama. */
   commits: string
   metricsTable: string
@@ -246,12 +322,14 @@ function details(label: string, stage: StageSummary): string {
 
 export function pullRequestBody(input: PullRequestBodyInput): string {
   return [
+    ...blockedSection('mefisto-tooling', input.blocked),
     '## Resumen',
     '',
-    'Pipeline mefisto-tooling completado:',
+    `Pipeline mefisto-tooling ${input.blocked === null ? 'completado' : 'detenido'}:`,
     '- Writer: implementacion de la tarea',
     '- Reviewer: revision de calidad',
     '',
+    ...correctionsSection(input.corrections),
     '## Decisiones del pipeline',
     '',
     details('Writer', input.writer),

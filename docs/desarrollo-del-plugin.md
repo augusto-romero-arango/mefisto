@@ -36,7 +36,7 @@ Si vas a evolucionar Mefisto (este repo), **no instales el plugin sobre sí mism
 
 Skills internos disponibles (todos con prefijo `mefisto-`):
 
-- `/mefisto-tooling <issue>` — pipeline writer+reviewer para cambios no ejecutables (`tipo:tooling`: docs, ADRs, agentes, comandos, config). Un gate aborta el stage cuyo diff toque código.
+- `/mefisto-tooling <issue>` — pipeline writer+reviewer para cambios no ejecutables (`tipo:tooling`: docs, ADRs, agentes, comandos, config). Un gate revierte el código que toque un stage y da un turno correctivo; si persiste, la corrida termina como PR draft `bloqueado` (MEF-ADR-0060).
 - `/mefisto-implement <issue>` — pipeline TDD (test-writer → implementer → reviewer) para el código del plugin (`tipo:feature` o `tipo:refactor`, MEF-ADR-0059).
 - `/mefisto-sequential <issues…>` — cadena de issues con merge automático; elige el pipeline de cada uno por su label de tipo.
 - `/mefisto-plan` — planear, refinar, desglosar issues del repo de Mefisto.

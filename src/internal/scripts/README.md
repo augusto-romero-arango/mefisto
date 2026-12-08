@@ -55,7 +55,10 @@ tests de caracterizacion en verde), `blockage-report.md` (el implementer no lleg
 test-writer en la enmienda del rojo y luego al reviewer) y
 `refactor-signal.md` con `REMOVED_TESTS=<n>` (tests que retira el reviewer). Un gate que falla da
 un turno correctivo al agente del stage (uno por gate, tres por corrida) y, si persiste, la corrida
-termina como PR draft con el label `bloqueado` y sale con codigo 3 (MEF-ADR-0060). Las piezas de sus
+termina como PR draft con el label `bloqueado` y sale con codigo 3 (MEF-ADR-0060). Los gates de
+scope, neutralidad, changelog y el sync con main son del motor y valen igual para `/mefisto-tooling`,
+que suma los suyos (solo no ejecutable y sin cambios); un fallo terminal de agente descarta el turno
+y degrada igual. Las piezas de sus
 gates, en `lib/`:
 
 - `mefisto-test-paths.mts`: que ruta es de test (tests, helpers y fixtures), la

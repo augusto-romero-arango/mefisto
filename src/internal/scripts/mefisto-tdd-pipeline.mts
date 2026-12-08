@@ -21,7 +21,7 @@ import { capture, commandExists, isEntryPoint } from '../../../scripts/lib/cli.m
 import { runLogged } from '../../../scripts/lib/pipeline/pipeline-log.mts'
 import { readOrNull, removedTests } from '../../../scripts/lib/pipeline/tdd-gates.mts'
 import { CORRECTIONS_PER_RUN, runInternalPipeline } from './lib/mefisto-internal-pipeline.mts'
-import type { InternalPipelineDeps, InternalPipelineSpec, StageContext, StageReport } from './lib/mefisto-internal-pipeline.mts'
+import type { Check, InternalPipelineDeps, InternalPipelineSpec, StageContext, StageReport } from './lib/mefisto-internal-pipeline.mts'
 import { classifyPreexisting, greenGate, redGate, suiteSurvivors, testLossGate, testsUntouchedGate, untouchedRed } from './lib/mefisto-tdd-gates.mts'
 import {
   BLOCKAGE_REPORT,
@@ -34,7 +34,6 @@ import {
   tddStage2Prompt,
   tddStage3Prompt,
 } from './lib/mefisto-tdd-texts.mts'
-import type { CorrectionRow } from './lib/mefisto-tdd-texts.mts'
 import { directedTests, isRunnableTestFile, isTestPath } from './lib/mefisto-test-paths.mts'
 import { failingFiles, rerunIsolated, runSuite, runTests, withFileLock } from './lib/mefisto-test-run.mts'
 import type { RunCommand, TestCase, TestRun, TestRunRequest } from './lib/mefisto-test-run.mts'
@@ -102,8 +101,6 @@ const TASKS = {
   suite: 'Corrige las regresiones: tests que pasan en origin/main y fallan en la rama. Corre solo esos archivos.',
 }
 
-type Check = { ok: true; line: string } | { ok: false; evidence: string }
-
 const OUTPUT_TAIL_LINES = 40
 
 const lines = (text: string): string[] => text.split('\n').filter((line) => line.length > 0)
@@ -115,7 +112,6 @@ const caseBullets = (cases: readonly TestCase[]): string => cases.map((each) => 
 export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): InternalPipelineSpec {
   const gateDeps: TddGateDeps = { typecheck, runTests, run: capture, ...overrides }
   const gates: string[] = []
-  const corrections: CorrectionRow[] = []
   let reviewerTests: string[] = []
   let preexisting: string[] = []
   let blockageResolved: string | null = null
@@ -131,7 +127,14 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
 
   type Turn = { gate: keyof typeof GATE_LABELS; stage: string; role: string; task: string }
 
-  /** Corre el turno correctivo de `turn` con `evidence`; false si no quedaba presupuesto. */
+  /** Un gate con su turno correctivo del motor (MEF-ADR-0060); registra la linea si pasa. */
+  const corrected = async (ctx: StageContext, turn: Turn, check: () => Check | Promise<Check>, afterCorrection?: () => void): Promise<Check> => {
+    const result = await ctx.corrected({ ...turn, label: GATE_LABELS[turn.gate] ?? turn.gate }, check, afterCorrection)
+    if (result.ok) record(ctx, result.line)
+    return result
+  }
+
+  /** Turno correctivo que el pipeline re-evalua por su cuenta; false si no quedaba presupuesto. */
   const correct = (ctx: StageContext, turn: Turn, evidence: string): Promise<boolean> =>
     ctx.runCorrection(
       turn.gate,
@@ -149,30 +152,6 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
         task: turn.task,
       }),
     )
-
-  /**
-   * Un gate con su turno correctivo (MEF-ADR-0060 decision 1): si `check` falla, el agente del
-   * stage recibe la evidencia y el gate se re-evalua una vez. Devuelve el ultimo resultado.
-   */
-  const corrected = async (
-    ctx: StageContext,
-    turn: Turn,
-    check: () => Check | Promise<Check>,
-    afterCorrection: () => void = () => {},
-  ): Promise<Check> => {
-    let result = await check()
-    if (!result.ok) {
-      const evidence = result.evidence
-      if (!(await correct(ctx, turn, evidence))) {
-        return { ok: false, evidence: `${evidence}\n\n(sin turno correctivo disponible: la corrida agoto los ${CORRECTIONS_PER_RUN} de MEF-ADR-0060)` }
-      }
-      afterCorrection()
-      result = await check()
-      corrections.push({ gate: GATE_LABELS[turn.gate] ?? turn.gate, stage: turn.stage, role: turn.role, result: result.ok ? 'corregido' : 'persiste' })
-    }
-    if (result.ok) record(ctx, result.line)
-    return result
-  }
 
   /** Rutas cambiadas desde `sha`, commiteadas o no, mas las nuevas sin seguimiento. */
   const changedSince = (ctx: StageContext, sha: string): string[] => [
@@ -244,16 +223,22 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
       'test-writer',
       tddStage1Prompt({ projectName: ctx.projectName, issue, issueContext: ctx.issueContext, timeout: ctx.timeoutOf('test-writer'), isRefactor }),
     )
-    if (ctx.scopeViolated()) ctx.abort('Stage 1 fallido: el test-writer toco archivos fuera del scope de Mefisto.')
+    await ctx.scopeGate('1', 'test-writer')
     await ctx.runNeutralityGate('1', 'test-writer')
     ctx.autoCommit('test-writer', `test(#${issue}): fase roja`)
 
     await typecheckGate(ctx, '1', 'test-writer')
-    const red = await corrected(ctx, { gate: 'rojo', stage: '1', role: 'test-writer', task: isRefactor ? TASKS.rojoRefactor : TASKS.rojo }, () =>
-      redCheck(ctx, isRefactor),
+    let redCorrected = false
+    const red = await corrected(
+      ctx,
+      { gate: 'rojo', stage: '1', role: 'test-writer', task: isRefactor ? TASKS.rojoRefactor : TASKS.rojo },
+      () => redCheck(ctx, isRefactor),
+      () => {
+        redCorrected = true
+      },
     )
     if (!red.ok) ctx.degrade(red.evidence)
-    if (corrections.some((row) => row.gate === GATE_LABELS.rojo)) await typecheckGate(ctx, '1', 'test-writer')
+    if (redCorrected) await typecheckGate(ctx, '1', 'test-writer')
     mkdirSync(join(worktree, '.mefisto', 'pipeline'), { recursive: true })
     writeFileSync(join(worktree, RED_HEAD_FILE), `${ctx.worktreeGit(['rev-parse', 'HEAD'])}\n`)
     warnPreexistingRed(ctx)
@@ -317,7 +302,7 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
         preexistingRed: (readOrNull(join(worktree, PREEXISTING_RED_FILE)) ?? '').replace(/\n+$/, ''),
       }),
     )
-    if (ctx.scopeViolated()) ctx.abort('Stage 2 fallido: el implementer toco archivos fuera del scope de Mefisto.')
+    await ctx.scopeGate('2', 'implementer')
     await ctx.runNeutralityGate('2', 'implementer')
     ctx.autoCommit('implementer', `mefisto-tdd(#${issue}): implementacion`)
 
@@ -359,7 +344,7 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
       if (await correct(ctx, { gate: 'verde', stage: '2', role: 'implementer', task: TASKS.verde }, state.evidence)) {
         restoreTouchedTests(ctx, redHead, false)
         state = greenState(ctx, '2')
-        corrections.push({ gate: GATE_LABELS.verde ?? 'verde', stage: '2', role: 'implementer', result: state.kind === 'passed' ? 'corregido' : 'persiste' })
+        ctx.recordCorrection({ gate: GATE_LABELS.verde ?? 'verde', stage: '2', role: 'implementer', result: state.kind === 'passed' ? 'corregido' : 'persiste' })
       }
       if (state.kind === 'red') {
         writeFileSync(reportFile, unreportedBlockageReport(state.failing.map((each) => `- ${caseLine(each)}`)))
@@ -403,7 +388,7 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
     await typecheckGate(ctx, '2', 'test-writer')
     const state = greenState(ctx, '2')
     const passed = state.kind === 'passed'
-    corrections.push({ gate: GATE_LABELS.enmienda ?? 'enmienda', stage: '2', role: 'test-writer', result: passed ? 'corregido' : 'persiste' })
+    ctx.recordCorrection({ gate: GATE_LABELS.enmienda ?? 'enmienda', stage: '2', role: 'test-writer', result: passed ? 'corregido' : 'persiste' })
     if (!passed) return false
     rmSync(reportFile, { force: true })
     record(ctx, `Enmienda del rojo (stage 2): el test-writer corrigio los tests; el verde dirigido pasa`)
@@ -437,7 +422,7 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
         helpers,
       }),
     )
-    if (ctx.scopeViolated()) ctx.abort('Stage 3 fallido: el reviewer toco archivos fuera del scope de Mefisto.')
+    await ctx.scopeGate('3', 'reviewer')
     await ctx.runNeutralityGate('3', 'reviewer')
     ctx.autoCommit('reviewer', `mefisto-tdd(#${issue}): revision y refactor`)
 
@@ -557,7 +542,8 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
       await stage3(ctx)
     },
     beforePublish: fullSuite,
-    prBody: ({ stages, blocked, commits, metricsTable, reference, issue }) =>
+    correctionPrompt: tddCorrectionPrompt,
+    prBody: ({ stages, blocked, corrections, commits, metricsTable, reference, issue }) =>
       tddPullRequestBody({
         testWriter: stages.get('test-writer') ?? NO_REPORT,
         implementer: stages.get('implementer') ?? NO_REPORT,

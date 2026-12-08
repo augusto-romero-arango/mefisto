@@ -9,6 +9,7 @@ import { describe, test } from 'node:test'
 
 import {
   NEUTRALITY_RUNTIME_BLOCK,
+  correctionPrompt,
   holdNote,
   mergePrompt,
   neutralityFixPrompt,
@@ -55,6 +56,21 @@ describe('prompts identicos a los de mefisto-tooling-pipeline.mts', () => {
   })
   test('intento de correccion de neutralidad', () => {
     assert.equal(neutralityFixPrompt(FIX), golden('stage-1-fix-writer.prompt.txt'))
+  })
+  test('turno correctivo de un gate (MEF-ADR-0060)', () => {
+    const prompt = correctionPrompt({
+      ...STAGE1,
+      role: 'writer',
+      stage: '1',
+      gate: 'Solo no ejecutable',
+      evidence: 'El writer toco codigo ejecutable y /mefisto-tooling solo acepta cambios no ejecutables; el pipeline lo revirtio:\n  - scripts/ci.mts',
+      task: 'el pipeline ya revirtio ese codigo.',
+    })
+    assert.equal(prompt, golden('correction-writer-solo-docs.prompt.txt'))
+  })
+  test('el turno correctivo del reviewer anota su resumen de Stage 2', () => {
+    const prompt = correctionPrompt({ ...STAGE1, role: 'reviewer', stage: '2', gate: 'Scope', evidence: 'x', task: 'y' })
+    assert.ok(prompt.endsWith('.mefisto/pipeline/summaries/stage-2-reviewer.md una seccion "## Turno correctivo: Scope" con lo que cambiaste y por que.'))
   })
   test('reanudacion tras una espera', () => {
     assert.equal(resumePrompt('1', 'writer'), golden('resume-1-writer.prompt.txt'))
@@ -120,6 +136,8 @@ describe('cuerpo del PR identico al de mefisto-tooling-pipeline.mts', () => {
     const body = pullRequestBody({
       writer: { seconds: '125', holdSeconds: 0, resumed: false, summary: WRITER_SUMMARY },
       reviewer: { seconds: '0', holdSeconds: 0, resumed: false, summary: NO_SUMMARY },
+      blocked: null,
+      corrections: [],
       commits: COMMITS,
       metricsTable: '| tabla |',
       reference: 'Closes',
@@ -131,6 +149,8 @@ describe('cuerpo del PR identico al de mefisto-tooling-pipeline.mts', () => {
     const body = pullRequestBody({
       writer: { seconds: '725', holdSeconds: 600, resumed: true, summary: WRITER_SUMMARY },
       reviewer: { seconds: '61', holdSeconds: 0, resumed: true, summary: NO_SUMMARY },
+      blocked: null,
+      corrections: [],
       commits: COMMITS,
       metricsTable: '| tabla |',
       reference: 'Refs',
@@ -142,12 +162,28 @@ describe('cuerpo del PR identico al de mefisto-tooling-pipeline.mts', () => {
     const body = pullRequestBody({
       writer: { seconds: '', holdSeconds: 0, resumed: false, summary: NO_SUMMARY },
       reviewer: { seconds: '3', holdSeconds: 0, resumed: false, summary: NO_SUMMARY },
+      blocked: null,
+      corrections: [],
       commits: COMMITS,
       metricsTable: '| tabla |',
       reference: 'Closes',
       issue: '42',
     })
     assert.ok(body.includes('<summary>Writer -- 0m 0s</summary>'))
+  })
+  test('bloqueado: cabecera de bloqueo, resumen detenido y tabla de turnos correctivos', () => {
+    const body = pullRequestBody({
+      writer: { seconds: '125', holdSeconds: 0, resumed: false, summary: WRITER_SUMMARY },
+      reviewer: { seconds: '', holdSeconds: 0, resumed: false, summary: NO_SUMMARY },
+      blocked:
+        'Stage 1: El writer toco codigo ejecutable y /mefisto-tooling solo acepta cambios no ejecutables; el pipeline lo revirtio:\n  - scripts/ci.mts\nEl cambio requiere /mefisto-implement: etiqueta el issue con tipo:feature o tipo:refactor.',
+      corrections: [{ gate: 'Solo no ejecutable', stage: '1', role: 'writer', result: 'persiste' }],
+      commits: COMMITS,
+      metricsTable: '| tabla |',
+      reference: 'Closes',
+      issue: '42',
+    })
+    assert.equal(body, golden('pr-body-bloqueado.txt'))
   })
   test('nota de espera', () => {
     assert.equal(holdNote(0, false), '')

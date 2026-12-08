@@ -81,7 +81,7 @@ y lanzalo con /mefisto-implement.
 Continuar de todos modos? (s/n)
 ```
 
-Aunque se continue, un gate del pipeline aborta el stage cuyo diff toque codigo ejecutable.
+Aunque se continue, un gate del pipeline revierte el codigo ejecutable que toque un stage y da un turno correctivo; si persiste, la corrida termina como PR draft con el label `bloqueado` (MEF-ADR-0060).
 
 ### 2.5. Verificar label bloqueado
 
