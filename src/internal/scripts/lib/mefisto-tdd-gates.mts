@@ -24,14 +24,33 @@ export function redGate(run: TestRun, options: { noRed: boolean }): RedVerdict {
   return options.noRed ? { kind: 'continue-no-red' } : { kind: 'abort', reason: 'all-green', detail: [] }
 }
 
-export type GreenVerdict = { kind: 'passed' } | { kind: 'red'; failing: TestCase[] } | { kind: 'blocked'; report: string } | { kind: 'incomplete' }
+export type GreenVerdict =
+  | { kind: 'passed' }
+  | { kind: 'red'; failing: TestCase[] }
+  | { kind: 'blocked'; report: string; failing: TestCase[] }
+  | { kind: 'preexisting'; failing: TestCase[] }
+  | { kind: 'incomplete' }
 
-/** Verde dirigido. El reporte de bloqueo del implementer manda: dijo que no llego. */
-export function greenGate(run: TestRun, blockageReport: string | null): GreenVerdict {
-  if (blockageReport !== null) return { kind: 'blocked', report: blockageReport }
+const failingOf = (run: TestRun): TestCase[] => run.cases.filter((each) => each.outcome === 'fail' || each.outcome === 'cancelled')
+
+/**
+ * Verde dirigido. Con tests en rojo, el reporte de bloqueo del implementer los lleva al reviewer;
+ * sin reporte, si todos los rojos son de archivos de test que la corrida no toco (`changed`), son
+ * preexistentes y tambien van al reviewer. En verde un reporte no cuenta: los tests mandan.
+ */
+export function greenGate(run: TestRun, options: { report?: string | null; changed?: readonly string[] } = {}): GreenVerdict {
   if (!run.complete || run.cases.length === 0) return { kind: 'incomplete' }
-  const failing = run.cases.filter((each) => each.outcome === 'fail' || each.outcome === 'cancelled')
-  return failing.length > 0 ? { kind: 'red', failing } : { kind: 'passed' }
+  const failing = failingOf(run)
+  if (failing.length === 0) return { kind: 'passed' }
+  if (options.report !== undefined && options.report !== null) return { kind: 'blocked', report: options.report, failing }
+  if (options.changed !== undefined && untouchedRed(run, options.changed).length === failing.length) return { kind: 'preexisting', failing }
+  return { kind: 'red', failing }
+}
+
+/** Rojos de archivos de test fuera de `changed`: tests que la corrida no toco. */
+export function untouchedRed(run: TestRun, changed: readonly string[]): TestCase[] {
+  const touched = new Set(changed)
+  return failingOf(run).filter((each) => !touched.has(each.file))
 }
 
 /** Stage 2: ninguna ruta de test (tests, helpers, fixtures) cambia entre el commit del stage 1 y HEAD. */
@@ -85,6 +104,3 @@ export function classifyPreexisting(survivors: readonly TestCase[], main: Readon
   return { preexisting, regressions }
 }
 
-export function untouchedRed(_run: TestRun, _changed: readonly string[]): TestCase[] {
-  throw new Error('no implementado')
-}

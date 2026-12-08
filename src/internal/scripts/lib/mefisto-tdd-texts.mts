@@ -66,10 +66,11 @@ Tu tarea: escribe los tests que especifican lo que pide el issue, a partir de su
 REGLAS DE LA FASE ROJA:
 1. Cada criterio de aceptacion queda cubierto por al menos un test.
 2. Cada test nuevo falla por una asercion o por un stub que lanza, NUNCA porque el archivo de test no carga: un import a un modulo o a un export que no existe aborta la corrida (gate rojo).
-3. Si el test necesita una funcion que no existe, crea en produccion el stub con su firma tipada definitiva y cuerpo 'throw new Error('no implementado')'. Nada mas en produccion.
-4. El typecheck (tsc -p src/internal/tsconfig.json) debe pasar al cerrar: los stubs llevan tipos completos.
-5. Prefiere funciones puras exportadas y sus tests unitarios; un e2e solo si el criterio lo exige.
-6. Haz commit de tus tests y stubs con el mensaje 'test(#${input.issue}): <que especifican> (fase roja)'.
+3. Antes de escribir, busca los tests existentes que importan los modulos del issue. Si uno afirma el comportamiento que el issue cambia o retira, actualizalo en esta fase para que especifique lo nuevo: es parte de la especificacion, y el implementer no puede tocar tests.
+4. Si el test necesita una funcion que no existe, crea en produccion el stub con su firma tipada definitiva y cuerpo 'throw new Error('no implementado')'. Nada mas en produccion.
+5. El typecheck (tsc -p src/internal/tsconfig.json) debe pasar al cerrar: los stubs llevan tipos completos.
+6. Prefiere funciones puras exportadas y sus tests unitarios; un e2e solo si el criterio lo exige.
+7. Haz commit de tus tests y stubs con el mensaje 'test(#${input.issue}): <que especifican> (fase roja)'.
 ${refactorRule}
 ${TEST_FOLDERS_BLOCK}
 
@@ -81,7 +82,7 @@ ${economyBlock(input.timeout, 'Corre solo los archivos de test que escribiste (n
 
 ${NEUTRALITY_RUNTIME_BLOCK}
 
-Al terminar, escribe un resumen en .mefisto/pipeline/summaries/stage-1-test-writer.md: que criterio cubre cada test y por que falla hoy.`
+Al terminar, escribe un resumen en .mefisto/pipeline/summaries/stage-1-test-writer.md: que criterio cubre cada test, por que falla hoy y que tests existentes actualizaste y por que.`
   return substitute(template, '$ISSUE_CONTEXT', input.issueContext)
 }
 
@@ -95,6 +96,8 @@ export interface TddStage2PromptInput {
   testFiles: readonly string[]
   /** Tests en rojo que dejo el test-writer, uno por linea. */
   redTests: string
+  /** Tests que ya existian y quedaron en rojo tras la fase roja sin que el test-writer los tocara; vacio si no hay. */
+  preexistingRed: string
 }
 
 export function tddStage2Prompt(input: TddStage2PromptInput): string {
@@ -109,14 +112,14 @@ ${input.testFiles.map((file) => `- ${file}`).join('\n')}
 
 Tests en rojo:
 $RED_TESTS
-
+$PREEXISTING_BLOCK
 Tu tarea: implementa el codigo de produccion que hace pasar esos tests, minimo y limpio, siguiendo los patrones del repo.
 
 REGLAS DE LA FASE VERDE:
 1. Los tests son la especificacion. NUNCA agregues, modifiques ni elimines tests, helpers ni fixtures de test (las carpetas tests/ y fixtures/). Un gate compara las rutas de test contra ${input.redHead} y aborta la corrida si alguna cambio.
 2. Reemplaza los stubs 'no implementado' por la implementacion real; no dejes ninguno.
 3. El typecheck (tsc -p src/internal/tsconfig.json) debe pasar.
-4. Si tras 5 intentos enfocados, con enfoques distintos, un test sigue en rojo, o diagnosticas que un test esta mal planteado: DETENTE. Haz commit de tu progreso y escribe ${BLOCKAGE_REPORT} con el test, lo que intentaste y tu hipotesis. El pipeline aborta y lo reporta; no mueras por timeout.
+4. Si tras 5 intentos enfocados, con enfoques distintos, un test sigue en rojo, o diagnosticas que un test esta mal planteado (contradice el issue o exige algo imposible): DETENTE con ese test. Termina el resto de la implementacion, haz commit y escribe ${BLOCKAGE_REPORT} con cada test bloqueado, lo que intentaste y tu hipotesis (test defectuoso o implementacion pendiente). El pipeline sigue al reviewer, que decide si el test es defectuoso; no mueras por timeout.
 5. Haz commits descriptivos en espanol. Anota el cambio como fragmento changelog.d/${input.issue}.<categoria>.md (added, changed, fixed o removed; ver changelog.d/README.md). NUNCA edites CHANGELOG.md.
 
 ${SCOPE_BLOCK}
@@ -128,7 +131,16 @@ ${economyBlock(input.timeout, 'En cada iteracion corre solo los archivos de test
 ${NEUTRALITY_RUNTIME_BLOCK}
 
 Al terminar, escribe un resumen en .mefisto/pipeline/summaries/stage-2-implementer.md.`
-  return substitute(substitute(template, '$ISSUE_CONTEXT', input.issueContext), '$RED_TESTS', input.redTests)
+  const preexisting =
+    input.preexistingRed.length === 0
+      ? ''
+      : `
+TESTS PREEXISTENTES EN ROJO (ya existian, el test-writer no los toco y quedaron en rojo tras la fase roja):
+${input.preexistingRed}
+Los que pasen a verde al implementar no requieren accion. Si alguno sigue en rojo tras implementar lo que pide el issue porque afirma el comportamiento que el issue cambia, no gastes intentos en el: anotalo en ${BLOCKAGE_REPORT} con la hipotesis "test defectuoso".
+`
+  const withContext = substitute(substitute(template, '$ISSUE_CONTEXT', input.issueContext), '$RED_TESTS', input.redTests)
+  return substitute(withContext, '$PREEXISTING_BLOCK', preexisting)
 }
 
 export interface TddStage3PromptInput {
@@ -141,6 +153,8 @@ export interface TddStage3PromptInput {
   diffStat: string
   diffNameStatus: string
   testFiles: readonly string[]
+  /** Reporte de bloqueo del implementer (o del pipeline, si solo quedaron rojos preexistentes) y los tests en rojo. */
+  blockage: { report: string; failing: string } | null
 }
 
 export function tddStage3Prompt(input: TddStage3PromptInput): string {
@@ -158,9 +172,9 @@ Rutas cambiadas (git diff --name-status ${input.snapshot}..HEAD):
 
 $DIFF_NAME_STATUS
 
-Archivos de test del issue (en verde):
+Archivos de test del issue (${input.blockage === null ? 'en verde' : 'con los rojos del bloqueo de abajo'}):
 ${input.testFiles.map((file) => `- ${file}`).join('\n')}
-
+$BLOCKAGE_BLOCK
 Tu tarea: revisa la calidad de los cambios y refactoriza con los tests en verde antes, durante y despues.
 
 REGLAS DE LA FASE DE REFACTOR:
@@ -179,8 +193,26 @@ ${economyBlock(input.timeout, `Pide el diff de una ruta bajo demanda con 'git di
 ${NEUTRALITY_RUNTIME_BLOCK}
 
 Al terminar, escribe un resumen en .mefisto/pipeline/summaries/stage-3-reviewer.md.`
+  const blockage =
+    input.blockage === null
+      ? ''
+      : `
+BLOQUEO HEREDADO DEL IMPLEMENTER (${BLOCKAGE_REPORT}):
+
+${input.blockage.report.replace(/\n+$/, '')}
+
+Tests en rojo al empezar:
+${input.blockage.failing}
+
+Antes de refactorizar, resuelve el bloqueo:
+1. Verifica la hipotesis del reporte contra el issue: decide si el defecto esta en el test o en el codigo de produccion.
+2. Si esta en produccion, implementalo.
+3. Solo modificas o retiras un test bloqueado en uno de estos casos: (a) afirma el comportamiento que el issue cambia o retira; (b) exige algo imposible por una decision explicita del issue o de un ADR; (c) tiene un error propio que no depende de la implementacion (fixture, ruta o preparacion equivocados). Preserva su intencion y nunca debilites una asercion para que pase. Si lo retiras, declaralo como dice la regla 3 de abajo.
+4. Agrega a ${BLOCKAGE_REPORT} una seccion "## Resolucion del reviewer" con cada test que tocaste, el caso que aplicaste y por que. Si no puedes resolverlo, deja ahi tu diagnostico: la corrida aborta sin PR.
+`
   const withContext = substitute(template, '$ISSUE_CONTEXT', input.issueContext)
-  return substitute(substitute(withContext, '$DIFF_STAT', input.diffStat), '$DIFF_NAME_STATUS', input.diffNameStatus)
+  const withDiff = substitute(substitute(withContext, '$DIFF_STAT', input.diffStat), '$DIFF_NAME_STATUS', input.diffNameStatus)
+  return substitute(withDiff, '$BLOCKAGE_BLOCK', blockage)
 }
 
 export interface TddPullRequestBodyInput {
@@ -193,6 +225,8 @@ export interface TddPullRequestBodyInput {
   reviewerTests: readonly string[]
   /** Rojos de la suite que tambien fallan en origin/main. */
   preexisting: readonly string[]
+  /** Reporte de un bloqueo del stage 2 que el reviewer resolvio, con su resolucion. */
+  blockageResolved: string | null
   commits: string
   metricsTable: string
   reference: string
@@ -210,6 +244,14 @@ export function tddPullRequestBody(input: TddPullRequestBodyInput): string {
   if (input.reviewerTests.length > 0) warnings.push('### Tests modificados por el reviewer', '', bullets(input.reviewerTests), '')
   if (input.preexisting.length > 0) {
     warnings.push('### Rojos preexistentes en main', '', 'Fallan tambien en origin/main; no los introdujo este PR:', '', bullets(input.preexisting), '')
+  }
+  if (input.blockageResolved !== null) {
+    warnings.push(
+      '### Bloqueo del implementer resuelto por el reviewer',
+      '',
+      `<details>\n<summary>Reporte de bloqueo y resolucion</summary>\n\n${input.blockageResolved.replace(/\n+$/, '')}\n\n</details>`,
+      '',
+    )
   }
   return [
     '## Resumen',

@@ -51,7 +51,8 @@ ejecutables (gate docs-only tras cada stage) y sus prompts cierran con
 corre sobre el mismo motor que tooling (`lib/mefisto-internal-pipeline.mts`): test-writer (rojo),
 implementer (verde) y reviewer (refactor), con sus prompts en `lib/mefisto-tdd-texts.mts`. Los
 agentes dejan sus senales en `.mefisto/pipeline/` del worktree: `no-red-signal.md` (refactor con
-tests de caracterizacion en verde), `blockage-report.md` (el implementer no llego a verde) y
+tests de caracterizacion en verde), `blockage-report.md` (el implementer no llego a verde: pasa al
+reviewer, que lo resuelve o la corrida aborta sin PR) y
 `refactor-signal.md` con `REMOVED_TESTS=<n>` (tests que retira el reviewer). Las piezas de sus
 gates, en `lib/`:
 

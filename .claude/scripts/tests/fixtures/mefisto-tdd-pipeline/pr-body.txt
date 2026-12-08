@@ -20,6 +20,19 @@ Fallan tambien en origin/main; no los introdujo este PR:
 
 - src/runtime/tests/roto.test.mts :: roto en main
 
+### Bloqueo del implementer resuelto por el reviewer
+
+<details>
+<summary>Reporte de bloqueo y resolucion</summary>
+
+## Bloqueo
+El test exigia lo imposible.
+
+## Resolucion del reviewer
+- suma.test.mts: caso (b), se corrigio el esperado.
+
+</details>
+
 ## Decisiones del pipeline
 
 <details>
