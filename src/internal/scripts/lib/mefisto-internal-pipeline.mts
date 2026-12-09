@@ -5,7 +5,7 @@
 // `bloqueado` en vez de abortar, con turnos correctivos acotados antes (MEF-ADR-0060).
 
 import type { ChildProcess } from 'node:child_process'
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import { resolveEffort, resolveFallbackModel, resolveModel, resolveProviderModel } from '../../../runtime/lib/mefisto-models.mts'
@@ -59,11 +59,21 @@ const TAIL_LOG_LINES = 20
 
 const NODE_MODULE = /\.(mts|mjs|js)$/
 
+/** Generadores de los adaptadores y de `dist/`; el gate de neutralidad exige que esten al dia. */
+const ADAPTER_GENERATORS: readonly string[] = ['src/internal/scripts/generate-internal-adapters.mts', 'src/published/scripts/generate-published-adapters.mts']
+
 /** Salida de una corrida degradada a PR draft `bloqueado` (MEF-ADR-0060 decision 5). */
 export const BLOCKED_EXIT = 3
 
-/** Turnos correctivos por corrida; cada gate de cada stage tiene a lo sumo uno (MEF-ADR-0060 decision 2). */
+/**
+ * Turnos correctivos de los stages de agente por corrida; cada gate de cada stage tiene a lo sumo
+ * uno. Los gates del stage `final` no los consumen: atrapan errores que el presupuesto de los
+ * agentes ya no podria corregir (MEF-ADR-0060 decision 2).
+ */
 export const CORRECTIONS_PER_RUN = 3
+
+/** Stage de los gates que corren tras el ultimo agente: changelog y suite completa. */
+export const FINAL_STAGE = 'final'
 
 /** Lo lanza `degrade`: el motor lo atrapa y publica lo hecho como PR draft `bloqueado`. */
 class PipelineBlocked extends Error {
@@ -235,7 +245,7 @@ export interface StageContext {
   degrade: (reason: string) => never
   /**
    * Turno correctivo de `gate` en `stage` para `role`, con su scope, neutralidad y commit. Devuelve
-   * false sin correr nada si el gate ya uso el suyo o la corrida agoto los suyos.
+   * false sin correr nada si el gate ya uso el suyo o, fuera del stage final, la corrida agoto los suyos.
    */
   runCorrection: (gate: string, stage: string, role: AgentRole, prompt: string) => Promise<boolean>
   /**
@@ -727,6 +737,12 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
       return check.violations
     }
     const stageAll = (): void => void deps.run('git', ['-C', worktree, 'add', '-A'], { cwd, env: childEnv })
+    // Los generadores del worktree, no los del checkout principal: la fuente y su generador van juntos.
+    const regenerateAdapters = (): void => {
+      for (const generator of ADAPTER_GENERATORS) {
+        if (existsSync(join(worktree, generator))) deps.run(process.execPath, [join(worktree, generator)], { cwd: worktree, env: childEnv })
+      }
+    }
     const neutralityScan = (): { passed: boolean; output: string } => {
       const result = deps.run(process.execPath, [join(SCRIPTS_DIR, 'mefisto-neutrality-gate.mts'), '--root', worktree], { cwd, env: childEnv })
       return { passed: result.status === 0, output: chomp(result.stdout + result.stderr) }
@@ -747,7 +763,9 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
           prompt: (evidence) => neutralityFixPrompt({ projectName: repo.projectName, issue, gateOutput: evidence, remedy: neutralityRemedy(evidence) }),
         },
         () => {
+          // Una distribucion desactualizada no gasta turno correctivo: se regenera de su fuente.
           // El gate lee lo versionado: lo nuevo del agente se registra en el indice antes de escanear.
+          regenerateAdapters()
           stageAll()
           const scan = neutralityScan()
           return scan.passed ? { ok: true, line: '' } : { ok: false, evidence: scan.output }
@@ -806,13 +824,15 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
     const correctionsUsed = new Set<string>()
     const runCorrection = async (gateKey: string, stage: string, role: AgentRole, prompt: string): Promise<boolean> => {
       const key = `${gateKey}@${stage}`
-      if (correctionsUsed.has(key) || correctionsUsed.size >= CORRECTIONS_PER_RUN) {
-        log.warn(`Sin turno correctivo disponible para ${key} (${correctionsUsed.size} de ${CORRECTIONS_PER_RUN} usados)`)
+      const final = stage === FINAL_STAGE
+      const used = [...correctionsUsed].filter((each) => !each.endsWith(`@${FINAL_STAGE}`)).length
+      if (correctionsUsed.has(key) || (!final && used >= CORRECTIONS_PER_RUN)) {
+        log.warn(`Sin turno correctivo disponible para ${key} (${used} de ${CORRECTIONS_PER_RUN} usados)`)
         eventLine(`[correccion] ${key}: sin turno disponible`)
         return false
       }
       correctionsUsed.add(key)
-      log.warn(`Turno correctivo ${correctionsUsed.size} de ${CORRECTIONS_PER_RUN}: ${key} -> ${role}`)
+      log.warn(final ? `Turno correctivo del stage final: ${key} -> ${role}` : `Turno correctivo ${used + 1} de ${CORRECTIONS_PER_RUN}: ${key} -> ${role}`)
       eventLine(`[correccion] ${key} -> ${role}`)
       await runAgent(`${stage}-fix-${gateKey}`, role, prompt)
       const outside = scopeViolations()
@@ -844,7 +864,7 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
       if (!(await runCorrection(turn.gate, turn.stage, turn.role, prompt))) {
         return {
           ok: false,
-          evidence: `${first.evidence}\n\n(sin turno correctivo disponible: el gate ya uso el suyo o la corrida agoto los ${CORRECTIONS_PER_RUN} de MEF-ADR-0060)`,
+          evidence: `${first.evidence}\n\n(sin turno correctivo disponible: el gate ya uso el suyo o los stages de agente agotaron los ${CORRECTIONS_PER_RUN} de MEF-ADR-0060)`,
         }
       }
       afterCorrection()
@@ -914,7 +934,7 @@ export async function runInternalPipeline(spec: InternalPipelineSpec, deps: Inte
         {
           gate: 'changelog',
           label: 'Fragmento de changelog',
-          stage: 'final',
+          stage: FINAL_STAGE,
           role: spec.mergeRole,
           task: `crea el fragmento changelog.d/${issue}.<categoria>.md (added, changed, fixed o removed; ver changelog.d/README.md). NUNCA edites CHANGELOG.md.`,
         },

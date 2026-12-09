@@ -94,6 +94,13 @@ describe('greenGate: el verde dirigido', () => {
     assert.equal(verdict.kind, 'red')
   })
 
+  test('con los rojos tras la fase roja, un rojo no tocado que entonces pasaba es una regresion', () => {
+    const run = runOf([ok('a'), red('heredado', 'assertion', G), red('roto', 'assertion', G)])
+    const changed = [F, 'src/internal/scripts/lib/x.mts']
+    assert.equal(greenGate(run, { changed, redAfterRedPhase: [`${G} :: heredado`] }).kind, 'red')
+    assert.equal(greenGate(run, { changed, redAfterRedPhase: [`${G} :: heredado`, `${G} :: roto`] }).kind, 'preexisting')
+  })
+
   test('sin rutas cambiadas no se clasifica nada como preexistente', () => {
     assert.equal(greenGate(runOf([red('viejo', 'assertion', G)])).kind, 'red')
   })

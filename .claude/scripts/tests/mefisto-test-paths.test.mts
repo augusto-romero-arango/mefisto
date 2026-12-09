@@ -9,11 +9,13 @@ import { after, before, describe, test } from 'node:test'
 import {
   GUARDS_TEST,
   directedTests,
+  inheritedTests,
   isExecutablePath,
   isRunnableTestFile,
   isTestFile,
   isTestPath,
   listTestFiles,
+  modulesNamedIn,
   relatedTests,
 } from '../../../src/internal/scripts/lib/mefisto-test-paths.mts'
 
@@ -139,6 +141,15 @@ describe('relatedTests: tests que importan los modulos cambiados', () => {
   test('un test borrado no se intenta correr', () => {
     assert.deepEqual(relatedTests(root, ['scripts/tests/borrado.test.mts'], all), [])
   })
+
+  test('un modulo cambiado trae tambien los tests que lo alcanzan a traves de otros modulos', () => {
+    write('src/internal/scripts/lib/hoja.mts', 'export const h = 1\n')
+    write('src/internal/scripts/lib/medio.mts', "import { h } from './hoja.mts'\nexport const m = h\n")
+    write('src/internal/scripts/lib/ciclo.mts', "import { m } from './medio.mts'\nimport { c } from './ciclo.mts'\nexport const c = m\n")
+    write('scripts/tests/lejano.test.mts', "import { c } from '../../src/internal/scripts/lib/ciclo.mts'\n")
+    const files = [...all, 'scripts/tests/lejano.test.mts']
+    assert.deepEqual(relatedTests(root, ['src/internal/scripts/lib/hoja.mts'], files), ['scripts/tests/lejano.test.mts'])
+  })
 })
 
 describe('listTestFiles y directedTests: el verde dirigido', () => {
@@ -183,5 +194,36 @@ describe('listTestFiles y directedTests: el verde dirigido', () => {
 
   test('un cambio solo de docs corre guards', () => {
     assert.deepEqual(directedTests(root, ['docs/x.md']), [GUARDS_TEST])
+  })
+})
+
+describe('modulesNamedIn e inheritedTests: los tests heredados de un issue', () => {
+  let root = ''
+  const write = (path: string, content = ''): void => {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), content)
+  }
+
+  before(() => {
+    root = mkdtempSync(join(tmpdir(), 'mefisto heredados '))
+    write('src/internal/scripts/lib/hoja.mts', 'export const h = 1\n')
+    write('src/internal/scripts/lib/medio.mts', "import { h } from './hoja.mts'\nexport const m = h\n")
+    write('.claude/scripts/tests/medio.test.mts', "import { m } from '../../../src/internal/scripts/lib/medio.mts'\n")
+    write('scripts/tests/ajeno.test.mts', '')
+  })
+
+  after(() => {
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  const ISSUE = '## Impacto en archivos\n\n- `src/internal/scripts/lib/hoja.mts` (cambia)\n- ./src/internal/scripts/lib/hoja.mts:12\n- src/internal/scripts/lib/nuevo.mts (nuevo)\n- docs/x.md\n'
+
+  test('nombra solo las rutas ejecutables que existen, sin repetir', () => {
+    assert.deepEqual(modulesNamedIn(root, ISSUE), ['src/internal/scripts/lib/hoja.mts'])
+  })
+
+  test('los tests heredados alcanzan los modulos nombrados a traves de otros modulos', () => {
+    assert.deepEqual(inheritedTests(root, ISSUE), ['.claude/scripts/tests/medio.test.mts'])
+    assert.deepEqual(inheritedTests(root, 'Sin rutas.'), [])
   })
 })

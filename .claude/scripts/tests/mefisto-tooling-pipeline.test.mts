@@ -655,6 +655,25 @@ describe('gate de neutralidad de runtime', () => {
     assert.equal(ghCalls(run, 'pr', 'create')[0]?.includes('--draft'), false)
   })
 
+  test('una distribucion desactualizada se regenera con el generador del worktree, sin turno correctivo', async () => {
+    const generator = [
+      "import { readFileSync, writeFileSync } from 'node:fs'",
+      "const source = readFileSync('src/published/fuente.md', 'utf8')",
+      "if (!process.argv.includes('--check')) writeFileSync('dist/claude/fuente.md', source)",
+      "else if (readFileSync('dist/claude/fuente.md', 'utf8') !== source) { console.log('dist/claude/fuente.md: distinta'); process.exit(1) }",
+      '',
+    ].join('\n')
+    const repo = mefisto({
+      'src/published/scripts/generate-published-adapters.mts': generator,
+      'src/published/fuente.md': 'v1\n',
+      'dist/claude/fuente.md': 'v1\n',
+    })
+    const run = await runDouble(repo, ['42'], [{ files: { ...WRITER.files, 'src/published/fuente.md': 'v2\n' }, commit: 'writer' }, REVIEWER])
+    assert.equal(run.code, 0, run.err)
+    assert.deepEqual(corrections(run), [])
+    assert.equal(git(repo.bare, 'show', `${BRANCH}:dist/claude/fuente.md`), 'v2')
+  })
+
   test('cableado: en cada stage, gate de scope, gate de neutralidad y commit de seguridad, en ese orden', () => {
     const engine = readFileSync(join(REPO_ROOT, 'src', 'internal', 'scripts', 'lib', 'mefisto-internal-pipeline.mts'), 'utf8')
     assert.ok(engine.includes("[join(SCRIPTS_DIR, 'mefisto-neutrality-gate.mts'), '--root', worktree]"))

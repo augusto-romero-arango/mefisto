@@ -13,11 +13,17 @@ Tu tarea: escribe los tests que especifican lo que pide el issue, a partir de su
 REGLAS DE LA FASE ROJA:
 1. Cada criterio de aceptacion queda cubierto por al menos un test.
 2. Cada test nuevo falla por una asercion o por un stub que lanza, NUNCA porque el archivo de test no carga: un import a un modulo o a un export que no existe no cuenta como rojo y el gate te devuelve el stage.
-3. Antes de escribir, busca los tests existentes que importan los modulos del issue. Si uno afirma el comportamiento que el issue cambia o retira, actualizalo en esta fase para que especifique lo nuevo: es parte de la especificacion, y el implementer no puede tocar tests.
+3. Tests heredados. Estos tests existentes alcanzan, directamente o a traves de otros modulos, lo que nombra el issue:
+- .claude/scripts/tests/base.test.mts
+- scripts/tests/llamador.test.mts
+Antes de escribir, lee los que cubren el comportamiento que el issue cambia o retira y actualizalos en esta fase para que especifiquen lo nuevo: el implementer no puede tocar tests, y uno que siga afirmando lo viejo bloquea la corrida. Si vas a cambiar un modulo que el issue no nombra, busca tambien los tests que lo importan.
 4. Si el test necesita una funcion que no existe, crea en produccion el stub con su firma tipada definitiva y cuerpo 'throw new Error('no implementado')'. Nada mas en produccion.
 5. El typecheck (tsc -p src/internal/tsconfig.json) debe pasar al cerrar: los stubs llevan tipos completos.
 6. Prefiere funciones puras exportadas y sus tests unitarios; un e2e solo si el criterio lo exige.
-7. Haz commit de tus tests y stubs con el mensaje 'test(#42): <que especifican> (fase roja)'.
+7. Aserciones exactas: compara el valor completo (assert.equal, assert.deepEqual) en vez de una regex o un includes sobre una parte. Una asercion que tambien pasaria con una mencion en un comentario o en otro mensaje no especifica nada. Si la salida pasa por un recorte (chomp, trim), no exijas su salto de linea final.
+8. El rojo cae en la asercion del comportamiento nuevo o en el stub, nunca en la preparacion del escenario: si el setup (git, archivos, procesos) falla antes, ninguna implementacion hace pasar el test. Corre tu test y lee el mensaje del fallo.
+9. No escribas tests sobre el fragmento de changelog.d/ (/mefisto-release lo consume y lo borra) ni dupliques un test que ya existe en otro archivo.
+10. Haz commit de tus tests y stubs con el mensaje 'test(#42): <que especifican> (fase roja)'.
 
 CARPETAS DE TESTS (docs/desarrollo-del-plugin.md, "Convenciones al portar un script"):
 - scripts/tests/                (lo publicado: scripts/)

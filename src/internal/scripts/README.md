@@ -54,7 +54,8 @@ agentes dejan sus senales en `.mefisto/pipeline/` del worktree: `no-red-signal.m
 tests de caracterizacion en verde), `blockage-report.md` (el implementer no llego a verde: pasa al
 test-writer en la enmienda del rojo y luego al reviewer) y
 `refactor-signal.md` con `REMOVED_TESTS=<n>` (tests que retira el reviewer). Un gate que falla da
-un turno correctivo al agente del stage (uno por gate, tres por corrida) y, si persiste, la corrida
+un turno correctivo al agente del stage (uno por gate, tres por corrida; los gates del stage final
+tienen el suyo aparte) y, si persiste, la corrida
 termina como PR draft con el label `bloqueado` y sale con codigo 3 (MEF-ADR-0060). Los gates de
 scope, neutralidad, changelog y el sync con main son del motor y valen igual para `/mefisto-tooling`,
 que suma los suyos (solo no ejecutable y sin cambios); un fallo terminal de agente descarta el turno
@@ -64,7 +65,7 @@ del PR (que una variante no publica). Las piezas de sus gates, en `lib/`:
 
 - `mefisto-test-paths.mts`: que ruta es de test (tests, helpers y fixtures), la
   frontera de lo ejecutable entre `/mefisto-tooling` y TDD, la lista de archivos
-  de la suite y el verde dirigido (tests tocados, los que importan lo cambiado y
+  de la suite y el verde dirigido (tests tocados, los que alcanzan lo cambiado por imports, directos o no, y
   `scripts/tests/guards.test.mts`).
 - `mefisto-test-results-reporter.mts`: reporter de `node --test` con un caso por
   test hoja y el fallo de carga de un archivo distinto del fallo de un test.

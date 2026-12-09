@@ -36,14 +36,22 @@ after(() => {
 
 const PASSING = "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\ntest('ok', () => assert.ok(true))\n"
 
-/** Repo con un test por raiz de la suite y un modulo base con una dependencia transitiva. */
+/**
+ * Repo con un test por raiz de la suite, un modulo base que lee un dato sin importarlo (solo la
+ * suite completa ve un cambio del dato) y una cadena de imports que el verde dirigido recorre.
+ */
 function newTddRepo(files: Record<string, string> = {}): Mefisto {
   counter += 1
   return newMefisto(join(work, `repo-${counter}`), {
     'scripts/tests/guards.test.mts': PASSING,
     'src/runtime/tests/runtime.test.mts': PASSING,
-    'src/internal/scripts/lib/dep.mts': 'export const UNO = 1\n',
-    'src/internal/scripts/lib/base.mts': "import { UNO } from './dep.mts'\nexport const base = (): number => UNO\n",
+    'src/internal/scripts/lib/dep.json': '{ "uno": 1 }\n',
+    'src/internal/scripts/lib/base.mts':
+      "import { readFileSync } from 'node:fs'\nexport const base = (): number => JSON.parse(readFileSync(new URL('./dep.json', import.meta.url), 'utf8')).uno\n",
+    'src/internal/scripts/lib/hoja.mts': 'export const DOS = 2\n',
+    'src/internal/scripts/lib/medio.mts': "import { DOS } from './hoja.mts'\nexport const medio = (): number => DOS\n",
+    '.claude/scripts/tests/medio.test.mts':
+      "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\nimport { medio } from '../../../src/internal/scripts/lib/medio.mts'\ntest('medio es dos', () => assert.equal(medio(), 2))\n",
     '.claude/scripts/tests/base.test.mts':
       "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\nimport { base } from '../../../src/internal/scripts/lib/base.mts'\ntest('base es uno', () => assert.equal(base(), 1))\n",
     ...files,
@@ -420,6 +428,46 @@ describe('tests preexistentes que el issue vuelve obsoletos', () => {
   })
 })
 
+describe('regresiones del implementer en tests que la corrida no toco', () => {
+  const HOJA = 'src/internal/scripts/lib/hoja.mts'
+  const BREAK_HOJA: GuionStep = { files: { ...IMPLEMENTER.files, [HOJA]: 'export const DOS = 3\n' }, commit: 'implementar suma y romper hoja' }
+  const FIX_HOJA: GuionStep = { files: { [HOJA]: 'export const DOS = 2\n' }, commit: 'restaurar hoja' }
+
+  test('un test que alcanza lo cambiado a traves de otro modulo entra al verde y la regresion vuelve al implementer', async () => {
+    const run = await runTdd(newTddRepo(), [TEST_WRITER, BREAK_HOJA, FIX_HOJA, REVIEWER])
+    assert.equal(run.code, 0, run.out + run.err)
+    assert.deepEqual(run.agents, ['mefisto-test-writer', 'mefisto-implementer', 'mefisto-implementer', 'mefisto-reviewer'])
+    assert.match(run.prompts[2] ?? '', /TURNO CORRECTIVO[\s\S]*medio\.test\.mts :: medio es dos/)
+    assert.deepEqual(corrections(run.gh), ['| Verde dirigido | 2 | implementer | corregido |'])
+  })
+
+  test('el test-writer recibe los tests existentes que alcanzan los modulos que nombra el issue', async () => {
+    const gh = fakeGh({ issue: { number: 42, title: 'Cambiar hoja', body: `## Impacto en archivos\n\n- \`${HOJA}\`\n- src/internal/scripts/lib/no-existe.mts\n`, state: 'OPEN' } })
+    const run = await runTdd(newTddRepo(), [{ status: 'failed' }], { gh })
+    assert.match(run.prompts[0] ?? '', /3\. Tests heredados\. [^\n]*\n- \.claude\/scripts\/tests\/medio\.test\.mts\nAntes de escribir/)
+  })
+})
+
+describe('presupuesto del stage final (MEF-ADR-0060 decision 2)', () => {
+  test('con los tres turnos de los stages gastados, la regresion de la suite aun tiene el suyo', async () => {
+    const FAIL: TypecheckResult = { status: 'fail', output: 'error TS1\n' }
+    const PASS: TypecheckResult = { status: 'pass', output: '' }
+    const breaking: GuionStep = { files: { ...IMPLEMENTER.files, 'src/internal/scripts/lib/dep.json': '{ "uno": 2 }\n' }, commit: 'romper el dato' }
+    const restore: GuionStep = { files: { 'src/internal/scripts/lib/dep.json': '{ "uno": 1 }\n' }, commit: 'restaurar el dato' }
+    const run = await runTdd(newTddRepo(), [TEST_WRITER, {}, breaking, {}, REVIEWER, {}, restore], {
+      typecheck: [FAIL, PASS, FAIL, PASS, FAIL, PASS],
+    })
+    assert.equal(run.code, 0, run.out + run.err)
+    assert.deepEqual(corrections(run.gh), [
+      '| Typecheck | 1 | test-writer | corregido |',
+      '| Typecheck | 2 | implementer | corregido |',
+      '| Typecheck | 3 | reviewer | corregido |',
+      '| Suite completa | final | reviewer | corregido |',
+    ])
+    assert.match(run.out, /^! Turno correctivo del stage final: suite@final -> reviewer$/m)
+  })
+})
+
 describe('gate de perdida de tests del reviewer', () => {
   const SEGUNDO = "\ntest('suma con cero', () => assert.equal(suma(0, 2), 2))\n"
   const twoTests: GuionStep = { ...TEST_WRITER, files: { ...TEST_WRITER.files, [SUMA_TEST]: SUMA_TEST_SOURCE + SEGUNDO } }
@@ -446,12 +494,12 @@ describe('gate de perdida de tests del reviewer', () => {
 
 describe('suite completa tras el sync con main', () => {
   const BREAKING: GuionStep = {
-    files: { ...IMPLEMENTER.files, 'src/internal/scripts/lib/dep.mts': 'export const UNO = 2\n' },
+    files: { ...IMPLEMENTER.files, 'src/internal/scripts/lib/dep.json': '{ "uno": 2 }\n' },
     commit: 'implementar suma y romper dep',
   }
 
   test('una regresion da un turno correctivo al reviewer; corregida, se publica el PR', async () => {
-    const run = await runTdd(newTddRepo(), [TEST_WRITER, BREAKING, REVIEWER, { files: { 'src/internal/scripts/lib/dep.mts': 'export const UNO = 1\n' }, commit: 'restaurar dep' }])
+    const run = await runTdd(newTddRepo(), [TEST_WRITER, BREAKING, REVIEWER, { files: { 'src/internal/scripts/lib/dep.json': '{ "uno": 1 }\n' }, commit: 'restaurar dep' }])
     assert.equal(run.code, 0, run.out + run.err)
     assert.match(run.prompts[3] ?? '', /TURNO CORRECTIVO[\s\S]*base\.test\.mts :: base es uno/)
     assert.deepEqual(corrections(run.gh), ['| Suite completa | final | reviewer | corregido |'])

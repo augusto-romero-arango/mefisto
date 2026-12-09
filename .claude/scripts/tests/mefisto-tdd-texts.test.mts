@@ -43,8 +43,9 @@ const BODY = {
 }
 
 const CASES: Record<string, () => string> = {
-  'stage-1-test-writer.prompt.txt': () => tddStage1Prompt({ ...BASE, isRefactor: false }),
-  'stage-1-test-writer-refactor.prompt.txt': () => tddStage1Prompt({ ...BASE, isRefactor: true }),
+  'stage-1-test-writer.prompt.txt': () =>
+    tddStage1Prompt({ ...BASE, isRefactor: false, inheritedTests: ['.claude/scripts/tests/base.test.mts', 'scripts/tests/llamador.test.mts'] }),
+  'stage-1-test-writer-refactor.prompt.txt': () => tddStage1Prompt({ ...BASE, isRefactor: true, inheritedTests: [] }),
   'stage-2-implementer.prompt.txt': () =>
     tddStage2Prompt({
       ...BASE,

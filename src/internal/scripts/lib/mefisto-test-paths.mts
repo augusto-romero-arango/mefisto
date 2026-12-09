@@ -59,17 +59,38 @@ function importsOf(root: string, file: string): string[] {
   return imports
 }
 
+/** Modulos que `file` alcanza por imports relativos, directos o no; incluye a `file`. */
+function reachableModules(root: string, file: string, importsCache: Map<string, string[]>): Set<string> {
+  const reached = new Set<string>([file])
+  const pending = [file]
+  while (pending.length > 0) {
+    const current = pending.pop() ?? ''
+    let imports = importsCache.get(current)
+    if (imports === undefined) {
+      imports = importsOf(root, current)
+      importsCache.set(current, imports)
+    }
+    for (const imported of imports) {
+      if (reached.has(imported) || !EXECUTABLE.test(imported)) continue
+      reached.add(imported)
+      pending.push(imported)
+    }
+  }
+  return reached
+}
+
 /**
- * Tests ejecutables que cubren `changed`: los que cambiaron y los que importan directamente
- * un modulo cambiado. Un helper de test cambiado trae a los tests que lo importan. `testFiles`
- * es el universo de tests del repo; el resultado conserva su orden.
+ * Tests ejecutables que cubren `changed`: los que cambiaron y los que importan un modulo cambiado,
+ * directamente o a traves de otros modulos. Un helper de test cambiado trae a los tests que lo
+ * importan. `testFiles` es el universo de tests del repo; el resultado conserva su orden.
  */
 export function relatedTests(root: string, changed: readonly string[], testFiles: readonly string[]): string[] {
   const modules = new Set(changed.filter((path) => EXECUTABLE.test(path)))
+  const importsCache = new Map<string, string[]>()
   return testFiles.filter((file) => {
     if (!existsSync(join(root, file))) return false
-    if (modules.has(file)) return true
-    return importsOf(root, file).some((imported) => modules.has(imported))
+    for (const reached of reachableModules(root, file, importsCache)) if (modules.has(reached)) return true
+    return false
   })
 }
 
@@ -97,8 +118,25 @@ export function listTestFiles(root: string): string[] {
   return found.sort()
 }
 
-/** Verde dirigido (MEF-ADR-0059 decision 3): tests tocados, los que importan lo cambiado y guards. */
+/** Verde dirigido (MEF-ADR-0059 decision 3): tests tocados, los que alcanzan lo cambiado y guards. */
 export function directedTests(root: string, changed: readonly string[]): string[] {
   const related = relatedTests(root, changed, listTestFiles(root))
   return related.includes(GUARDS_TEST) ? related : [...related, GUARDS_TEST]
+}
+
+const MODULE_MENTION = /[\w.@/-]+\.(?:mts|ts|tsx|mjs|js|cjs|cts)\b/g
+
+/** Modulos y tests existentes que nombra `text`, como el "Impacto en archivos" de un issue. */
+export function modulesNamedIn(root: string, text: string): string[] {
+  const found = new Set<string>()
+  for (const match of text.matchAll(MODULE_MENTION)) {
+    const path = match[0].replace(/^\.?\//, '')
+    if (existsSync(join(root, path))) found.add(path)
+  }
+  return [...found].sort()
+}
+
+/** Tests existentes que alcanzan lo que nombra el issue: los que el test-writer revisa en la fase roja. */
+export function inheritedTests(root: string, issueText: string): string[] {
+  return relatedTests(root, modulesNamedIn(root, issueText), listTestFiles(root))
 }
