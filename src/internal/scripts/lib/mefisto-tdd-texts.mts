@@ -48,6 +48,8 @@ export interface TddStage1PromptInput {
   timeout: string
   /** `tipo:refactor`: tests de caracterizacion en verde permitidos con la senal no-red. */
   isRefactor: boolean
+  /** Tests existentes que alcanzan lo que nombra el issue, directamente o no (`inheritedTests`). */
+  inheritedTests: readonly string[]
 }
 
 export function tddStage1Prompt(input: TddStage1PromptInput): string {
@@ -57,6 +59,10 @@ REFACTOR (label tipo:refactor):
 Si el comportamiento que el issue preserva ya esta cubierto, o lo cubres con tests de caracterizacion que pasan sobre el codigo actual, no hace falta rojo: escribe ${NO_RED_SIGNAL} con una linea por test de caracterizacion y por que pasa en verde. Sin esa senal, un stage todo en verde te devuelve un turno correctivo y, si persiste, la corrida termina como PR draft bloqueado.
 `
     : ''
+  const inherited =
+    input.inheritedTests.length === 0
+      ? '(ninguno: el issue no nombra modulos existentes con tests; busca tu los que importan lo que vas a cambiar)'
+      : input.inheritedTests.map((file) => `- ${file}`).join('\n')
   const template = `Estas en el directorio raiz del repo de Mefisto (${input.projectName}). Eres el test-writer de la fase roja del pipeline interno TDD (MEF-ADR-0059).
 
 Contexto del issue:
@@ -68,11 +74,16 @@ Tu tarea: escribe los tests que especifican lo que pide el issue, a partir de su
 REGLAS DE LA FASE ROJA:
 1. Cada criterio de aceptacion queda cubierto por al menos un test.
 2. Cada test nuevo falla por una asercion o por un stub que lanza, NUNCA porque el archivo de test no carga: un import a un modulo o a un export que no existe no cuenta como rojo y el gate te devuelve el stage.
-3. Antes de escribir, busca los tests existentes que importan los modulos del issue. Si uno afirma el comportamiento que el issue cambia o retira, actualizalo en esta fase para que especifique lo nuevo: es parte de la especificacion, y el implementer no puede tocar tests.
+3. Tests heredados. Estos tests existentes alcanzan, directamente o a traves de otros modulos, lo que nombra el issue:
+${inherited}
+Antes de escribir, lee los que cubren el comportamiento que el issue cambia o retira y actualizalos en esta fase para que especifiquen lo nuevo: el implementer no puede tocar tests, y uno que siga afirmando lo viejo bloquea la corrida. Si vas a cambiar un modulo que el issue no nombra, busca tambien los tests que lo importan.
 4. Si el test necesita una funcion que no existe, crea en produccion el stub con su firma tipada definitiva y cuerpo 'throw new Error('no implementado')'. Nada mas en produccion.
 5. El typecheck (tsc -p src/internal/tsconfig.json) debe pasar al cerrar: los stubs llevan tipos completos.
 6. Prefiere funciones puras exportadas y sus tests unitarios; un e2e solo si el criterio lo exige.
-7. Haz commit de tus tests y stubs con el mensaje 'test(#${input.issue}): <que especifican> (fase roja)'.
+7. Aserciones exactas: compara el valor completo (assert.equal, assert.deepEqual) en vez de una regex o un includes sobre una parte. Una asercion que tambien pasaria con una mencion en un comentario o en otro mensaje no especifica nada. Si la salida pasa por un recorte (chomp, trim), no exijas su salto de linea final.
+8. El rojo cae en la asercion del comportamiento nuevo o en el stub, nunca en la preparacion del escenario: si el setup (git, archivos, procesos) falla antes, ninguna implementacion hace pasar el test. Corre tu test y lee el mensaje del fallo.
+9. No escribas tests sobre el fragmento de changelog.d/ (/mefisto-release lo consume y lo borra) ni dupliques un test que ya existe en otro archivo.
+10. Haz commit de tus tests y stubs con el mensaje 'test(#${input.issue}): <que especifican> (fase roja)'.
 ${refactorRule}
 ${TEST_FOLDERS_BLOCK}
 
@@ -122,7 +133,10 @@ REGLAS DE LA FASE VERDE:
 2. Reemplaza los stubs 'no implementado' por la implementacion real; no dejes ninguno.
 3. El typecheck (tsc -p src/internal/tsconfig.json) debe pasar.
 4. Si tras 5 intentos enfocados, con enfoques distintos, un test sigue en rojo, o diagnosticas que un test esta mal planteado (contradice el issue o exige algo imposible): DETENTE con ese test. Termina el resto de la implementacion, haz commit y escribe ${BLOCKAGE_REPORT} con cada test bloqueado, lo que intentaste y tu hipotesis (test defectuoso o implementacion pendiente). El pipeline se lo pasa al test-writer (enmienda del rojo) y, si sigue en rojo, al reviewer; no mueras por timeout.
-5. Haz commits descriptivos en espanol. Anota el cambio como fragmento changelog.d/${input.issue}.<categoria>.md (added, changed, fixed o removed; ver changelog.d/README.md). NUNCA edites CHANGELOG.md.
+5. Si cambias una funcion o un modulo que otros usan, revisa sus llamadores antes de cerrar: el pipeline corre despues todos los tests que alcanzan lo que cambiaste, directamente o a traves de otros modulos, y una regresion en un llamador te vuelve como turno correctivo.
+6. Un rename o un reemplazo en masa no termina en la sustitucion: relee cada comentario, documento o $comment que tocaste y corrige lo que ya no sea cierto, y busca el nombre viejo tambien en docs/adr/ y en los README.
+7. Si para pasar un test tendrias que apartarte de una decision del issue, no la cambies por tu cuenta: el test esta mal planteado y va al reporte de bloqueo (regla 4).
+8. Haz commits descriptivos en espanol. Anota el cambio como fragmento changelog.d/${input.issue}.<categoria>.md (added, changed, fixed o removed); cada entrada es una linea que empieza por '- ' (ver changelog.d/README.md). NUNCA edites CHANGELOG.md.
 
 ${SCOPE_BLOCK}
 

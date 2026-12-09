@@ -32,7 +32,8 @@ Solo abortan sin degradar los casos de la decision 6.
 
 ### 2. Presupuesto de turnos correctivos
 
-- **Uno por gate y tres por corrida**, sumando todos los gates y stages. Agotado el de un gate, la corrida pasa al siguiente escalon; agotado el de la corrida, degrada directamente.
+- **Uno por gate y tres por corrida**, sumando los gates de los stages de agente. Agotado el de un gate, la corrida pasa al siguiente escalon; agotado el de la corrida, degrada directamente.
+- Los gates del stage final (fragmento de changelog y suite completa) tienen cada uno su turno fuera de esos tres: atrapan errores que ningun stage anterior ve, y no deben quedarse sin turno porque los agentes gastaron el suyo.
 - Cada turno correctivo usa el timeout del agente que lo corre (MEF-ADR-0059 decision 6) y su modelo; un fallo de agente durante el turno sigue la taxonomia de MEF-ADR-0051.
 - Cada turno queda en `events.log` (`[correccion] <gate> <agente>`), en las metricas del stage y en una tabla del PR (gate, agente, resultado).
 - El turno correctivo de neutralidad existente cuenta dentro de este presupuesto.
@@ -46,11 +47,11 @@ Solo abortan sin degradar los casos de la decision 6.
 | TDD | Tests intactos (stage 2) | el pipeline restaura los archivos de test ejecutables que toco el implementer al commit de la fase roja y le da un turno correctivo; los helpers y fixtures no cuentan (decision 4) |
 | TDD | Verde dirigido en rojo sin reporte (stage 2) | turno correctivo al implementer con los tests en rojo; persiste: bloqueo al reviewer |
 | TDD | Reporte de bloqueo del implementer con un test defectuoso | **enmienda del rojo**: el test-writer recibe el reporte y corrige su test (turno correctivo); se re-corre el verde dirigido; persiste: bloqueo al reviewer |
-| TDD | Rojos solo en tests que la corrida no toco (stage 2) | bloqueo al reviewer con el reporte que escribe el pipeline |
+| TDD | Rojos solo en tests que la corrida no toco y que ya estaban en rojo tras la fase roja (stage 2) | enmienda del rojo y, si persiste, bloqueo al reviewer con el reporte que escribe el pipeline. Un rojo en un test no tocado que pasaba tras la fase roja es una regresion: turno correctivo al implementer |
 | TDD | Bloqueo heredado sin resolver, verde dirigido o perdida de tests (stage 3) | turno correctivo al reviewer; persiste: degrada |
 | Tooling | Scope | el pipeline revierte las rutas fuera de la allowlist y da un turno correctivo; si el issue necesita esa ruta (registro previo, MEF-ADR-0019 seccion E): degrada |
 | Tooling | Solo no ejecutable | el pipeline revierte las rutas ejecutables y da un turno correctivo; si el issue necesita codigo: degrada con la nota de retipificarlo a `tipo:feature` o `tipo:refactor` |
-| Ambos | Neutralidad de runtime | el turno correctivo existente; persiste: degrada |
+| Ambos | Neutralidad de runtime | antes de escanear, el pipeline regenera los adaptadores internos y `dist/` con los generadores del worktree, sin turno; una fuga que queda tiene el turno correctivo existente; persiste: degrada |
 | Ambos | Fragmento de changelog | turno correctivo al agente del ultimo stage de escritura; persiste: degrada |
 | TDD | Suite completa: regresion | turno correctivo al reviewer con las regresiones, sobre el worktree ya sincronizado; persiste: degrada |
 | Ambos | Conflicto del sync con main sin resolver | el pipeline aborta el merge (`git merge --abort`) y degrada sin el sync; el PR lo declara |
@@ -149,4 +150,5 @@ Conserva el rojo como unica fuente de cambios en `tests/`, a costa de un turno e
 
 ## Control de cambios
 
+- 2026-12-08: los gates del stage final tienen su turno fuera de los tres de la corrida (decision 2); un rojo nuevo en un test no tocado del stage 2 es una regresion del implementer, y el gate de neutralidad regenera adaptadores y `dist/` antes de escanear (decision 3). Motivo: en el benchmark sobre la base `v0.58.0-fb0ccb43`, #2553 gasto los tres turnos en errores de Sonnet (dos de ellos `dist/` sin regenerar) y la regresion que detecto la suite completa degrado la corrida sin turno.
 - 2026-12-08: creacion como `aceptado` (issue #2669). Fija el principio de degradar en vez de abortar (decision 1), el presupuesto de turnos correctivos (2), el trato de cada gate (3), los helpers y fixtures de test permitidos al implementer con auditoria (4), el PR draft `bloqueado` como ultimo recurso (5), los casos que si abortan (6), el final de los fallos terminales de agente (7) y la continuidad del batch (8).

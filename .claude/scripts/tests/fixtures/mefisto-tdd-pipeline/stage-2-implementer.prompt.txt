@@ -21,7 +21,10 @@ REGLAS DE LA FASE VERDE:
 2. Reemplaza los stubs 'no implementado' por la implementacion real; no dejes ninguno.
 3. El typecheck (tsc -p src/internal/tsconfig.json) debe pasar.
 4. Si tras 5 intentos enfocados, con enfoques distintos, un test sigue en rojo, o diagnosticas que un test esta mal planteado (contradice el issue o exige algo imposible): DETENTE con ese test. Termina el resto de la implementacion, haz commit y escribe .mefisto/pipeline/blockage-report.md con cada test bloqueado, lo que intentaste y tu hipotesis (test defectuoso o implementacion pendiente). El pipeline se lo pasa al test-writer (enmienda del rojo) y, si sigue en rojo, al reviewer; no mueras por timeout.
-5. Haz commits descriptivos en espanol. Anota el cambio como fragmento changelog.d/42.<categoria>.md (added, changed, fixed o removed; ver changelog.d/README.md). NUNCA edites CHANGELOG.md.
+5. Si cambias una funcion o un modulo que otros usan, revisa sus llamadores antes de cerrar: el pipeline corre despues todos los tests que alcanzan lo que cambiaste, directamente o a traves de otros modulos, y una regresion en un llamador te vuelve como turno correctivo.
+6. Un rename o un reemplazo en masa no termina en la sustitucion: relee cada comentario, documento o $comment que tocaste y corrige lo que ya no sea cierto, y busca el nombre viejo tambien en docs/adr/ y en los README.
+7. Si para pasar un test tendrias que apartarte de una decision del issue, no la cambies por tu cuenta: el test esta mal planteado y va al reporte de bloqueo (regla 4).
+8. Haz commits descriptivos en espanol. Anota el cambio como fragmento changelog.d/42.<categoria>.md (added, changed, fixed o removed); cada entrada es una linea que empieza por '- ' (ver changelog.d/README.md). NUNCA edites CHANGELOG.md.
 
 ALCANCE DE ESCRITURA:
 El de los pipelines internos: la allowlist de isPathInMefistoScope (src/internal/scripts/lib/mefisto-scope.mts, tal como esta en main). Un hook PostToolUse te avisa en el instante si un Edit/Write cae fuera; los gates de cierre de stage (scope y neutralidad) son el juez. Si el issue exige una ruta fuera de la allowlist, no la crees: registrarla es un PR previo y distinto (MEF-ADR-0019 seccion E); reportalo en tu resumen.

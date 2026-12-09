@@ -20,9 +20,9 @@ import { join } from 'node:path'
 import { capture, commandExists, isEntryPoint } from '../../../scripts/lib/cli.mts'
 import { runLogged } from '../../../scripts/lib/pipeline/pipeline-log.mts'
 import { readOrNull, removedTests } from '../../../scripts/lib/pipeline/tdd-gates.mts'
-import { CORRECTIONS_PER_RUN, runInternalPipeline } from './lib/mefisto-internal-pipeline.mts'
+import { FINAL_STAGE, runInternalPipeline } from './lib/mefisto-internal-pipeline.mts'
 import type { Check, InternalPipelineDeps, InternalPipelineSpec, StageContext, StageReport } from './lib/mefisto-internal-pipeline.mts'
-import { classifyPreexisting, greenGate, redGate, suiteSurvivors, testLossGate, testsUntouchedGate, untouchedRed } from './lib/mefisto-tdd-gates.mts'
+import { caseIdentity, classifyPreexisting, greenGate, redGate, suiteSurvivors, testLossGate, testsUntouchedGate, untouchedRed } from './lib/mefisto-tdd-gates.mts'
 import {
   BLOCKAGE_REPORT,
   NO_RED_SIGNAL,
@@ -34,7 +34,7 @@ import {
   tddStage2Prompt,
   tddStage3Prompt,
 } from './lib/mefisto-tdd-texts.mts'
-import { directedTests, isRunnableTestFile, isTestPath } from './lib/mefisto-test-paths.mts'
+import { directedTests, inheritedTests, isRunnableTestFile, isTestPath } from './lib/mefisto-test-paths.mts'
 import { failingFiles, rerunIsolated, runSuite, runTests, withFileLock } from './lib/mefisto-test-run.mts'
 import type { RunCommand, TestCase, TestRun, TestRunRequest } from './lib/mefisto-test-run.mts'
 import { WRITER_CHANGE_PATHS } from './lib/mefisto-tooling-records.mts'
@@ -57,6 +57,8 @@ const RED_HEAD_FILE = '.mefisto/pipeline/tdd-red-head'
 
 /** Tests preexistentes que la fase roja dejo en rojo sin que el test-writer los tocara. */
 const PREEXISTING_RED_FILE = '.mefisto/pipeline/preexisting-red-warning.md'
+/** Identidades de esos mismos tests: el verde del stage 2 separa con ellas un rojo heredado de una regresion. */
+const PREEXISTING_RED_IDS_FILE = '.mefisto/pipeline/preexisting-red.json'
 
 /** Reporte que escribe el pipeline cuando solo quedan en rojo tests que la corrida no toco. */
 function preexistingBlockageReport(failing: readonly string[]): string {
@@ -221,7 +223,14 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
     const outcome = await ctx.runAgent(
       '1',
       'test-writer',
-      tddStage1Prompt({ projectName: ctx.projectName, issue, issueContext: ctx.issueContext, timeout: ctx.timeoutOf('test-writer'), isRefactor }),
+      tddStage1Prompt({
+        projectName: ctx.projectName,
+        issue,
+        issueContext: ctx.issueContext,
+        timeout: ctx.timeoutOf('test-writer'),
+        isRefactor,
+        inheritedTests: inheritedTests(ctx.worktree, ctx.issueContext),
+      }),
     )
     await ctx.scopeGate('1', 'test-writer')
     await ctx.runNeutralityGate('1', 'test-writer')
@@ -252,11 +261,13 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
     const own = new Set(issueTestFiles(ctx))
     const related = directedTests(ctx.worktree, changed).filter((file) => !own.has(file))
     rmSync(join(ctx.worktree, PREEXISTING_RED_FILE), { force: true })
+    rmSync(join(ctx.worktree, PREEXISTING_RED_IDS_FILE), { force: true })
     if (related.length === 0) return
     const started = ctx.now().getTime()
     const red = untouchedRed(testRun(ctx, 'preexistentes', related), changed)
     if (red.length === 0) return
     writeFileSync(join(ctx.worktree, PREEXISTING_RED_FILE), `${caseBullets(red)}\n`)
+    writeFileSync(join(ctx.worktree, PREEXISTING_RED_IDS_FILE), `${JSON.stringify(red.map(caseIdentity))}\n`)
     record(ctx, `Aviso (stage 1): ${red.length} tests preexistentes en rojo tras la fase roja (${seconds(ctx, started)} s)`)
   }
 
@@ -320,12 +331,17 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
     | { kind: 'blocked'; failing: TestCase[]; cause: 'reportado' | 'preexistentes' | 'sin-verde' }
     | { kind: 'red'; failing: TestCase[]; evidence: string }
 
+  const redAfterRedPhase = (ctx: StageContext): string[] => {
+    const content = readOrNull(join(ctx.worktree, PREEXISTING_RED_IDS_FILE))
+    return content === null ? [] : (JSON.parse(content) as string[])
+  }
+
   const greenState = (ctx: StageContext, stage: string): GreenState => {
     const started = ctx.now().getTime()
     const changed = changedSince(ctx, ctx.snapshot)
     const files = directedTests(ctx.worktree, changed)
     const run = testRun(ctx, `verde-${stage}`, files)
-    const verdict = greenGate(run, { report: readOrNull(join(ctx.worktree, BLOCKAGE_REPORT)), changed })
+    const verdict = greenGate(run, { report: readOrNull(join(ctx.worktree, BLOCKAGE_REPORT)), changed, redAfterRedPhase: redAfterRedPhase(ctx) })
     if (verdict.kind === 'passed') return { kind: 'passed', line: `Verde dirigido (stage ${stage}): ${run.cases.length} tests en ${files.length} archivos (${seconds(ctx, started)} s)` }
     if (verdict.kind === 'incomplete') return { kind: 'red', failing: [], evidence: `La corrida del verde dirigido no termino.\n${tail(run.output)}` }
     if (verdict.kind === 'red') return { kind: 'red', failing: verdict.failing, evidence: `Tests en rojo en el verde dirigido:\n${caseBullets(verdict.failing)}` }
@@ -521,9 +537,9 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
 
   const fullSuite = async (ctx: StageContext): Promise<void> => {
     ctx.log.header('Suite completa')
-    await typecheckGate(ctx, 'final', 'reviewer')
+    await typecheckGate(ctx, FINAL_STAGE, 'reviewer')
     let attempt = 0
-    const result = await corrected(ctx, { gate: 'suite', stage: 'final', role: 'reviewer', task: TASKS.suite }, () => suiteCheck(ctx, attempt++))
+    const result = await corrected(ctx, { gate: 'suite', stage: FINAL_STAGE, role: 'reviewer', task: TASKS.suite }, () => suiteCheck(ctx, attempt++))
     if (!result.ok) ctx.degrade(result.evidence)
   }
 

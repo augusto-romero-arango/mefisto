@@ -33,17 +33,28 @@ export type GreenVerdict =
 
 const failingOf = (run: TestRun): TestCase[] => run.cases.filter((each) => each.outcome === 'fail' || each.outcome === 'cancelled')
 
+/** Identidad de un test: `archivo :: nombre`. */
+export const caseIdentity = (testCase: TestCase): string => `${testCase.file} :: ${testCase.name}`
+
 /**
  * Verde dirigido. Con tests en rojo, el reporte de bloqueo del implementer los lleva al reviewer;
  * sin reporte, si todos los rojos son de archivos de test que la corrida no toco (`changed`), son
- * preexistentes y tambien van al reviewer. En verde un reporte no cuenta: los tests mandan.
+ * preexistentes y tambien van al reviewer. Con `redAfterRedPhase` (identidades), un rojo no tocado
+ * solo es preexistente si ya estaba en rojo tras la fase roja: si no, lo rompio el implementer. En
+ * verde un reporte no cuenta: los tests mandan.
  */
-export function greenGate(run: TestRun, options: { report?: string | null; changed?: readonly string[] } = {}): GreenVerdict {
+export function greenGate(
+  run: TestRun,
+  options: { report?: string | null; changed?: readonly string[]; redAfterRedPhase?: readonly string[] } = {},
+): GreenVerdict {
   if (!run.complete || run.cases.length === 0) return { kind: 'incomplete' }
   const failing = failingOf(run)
   if (failing.length === 0) return { kind: 'passed' }
   if (options.report !== undefined && options.report !== null) return { kind: 'blocked', report: options.report, failing }
-  if (options.changed !== undefined && untouchedRed(run, options.changed).length === failing.length) return { kind: 'preexisting', failing }
+  if (options.changed !== undefined && untouchedRed(run, options.changed).length === failing.length) {
+    const before = options.redAfterRedPhase === undefined ? null : new Set(options.redAfterRedPhase)
+    if (before === null || failing.every((each) => before.has(caseIdentity(each)))) return { kind: 'preexisting', failing }
+  }
   return { kind: 'red', failing }
 }
 
@@ -65,18 +76,16 @@ export function testsUntouchedGate(changed: readonly string[]): { ok: true; help
 
 export type TestLossVerdict = { kind: 'ok' } | { kind: 'abort'; before: number; after: number; removed: number; missing: string[] }
 
-const identity = (testCase: TestCase): string => `${testCase.file} :: ${testCase.name}`
-
 /** Stage 3: el numero de tests de los archivos del issue no baja mas que los retirados declarados. */
 export function testLossGate(before: TestRun, after: TestRun, removed: number): TestLossVerdict {
   if (after.cases.length >= before.cases.length - removed) return { kind: 'ok' }
-  const present = new Set(after.cases.map(identity))
+  const present = new Set(after.cases.map(caseIdentity))
   return {
     kind: 'abort',
     before: before.cases.length,
     after: after.cases.length,
     removed,
-    missing: before.cases.map(identity).filter((each) => !present.has(each)),
+    missing: before.cases.map(caseIdentity).filter((each) => !present.has(each)),
   }
 }
 
