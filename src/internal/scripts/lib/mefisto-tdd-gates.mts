@@ -26,7 +26,7 @@ export function redGate(run: TestRun, options: { noRed: boolean }): RedVerdict {
 
 export type GreenVerdict =
   | { kind: 'passed' }
-  | { kind: 'red'; failing: TestCase[] }
+  | { kind: 'red'; failing: TestCase[]; regressions: TestCase[] }
   | { kind: 'blocked'; report: string; failing: TestCase[] }
   | { kind: 'preexisting'; failing: TestCase[] }
   | { kind: 'incomplete' }
@@ -40,8 +40,8 @@ export const caseIdentity = (testCase: TestCase): string => `${testCase.file} ::
  * Verde dirigido. Con tests en rojo, el reporte de bloqueo del implementer los lleva al reviewer;
  * sin reporte, si todos los rojos son de archivos de test que la corrida no toco (`changed`), son
  * preexistentes y tambien van al reviewer. Con `redAfterRedPhase` (identidades), un rojo no tocado
- * solo es preexistente si ya estaba en rojo tras la fase roja: si no, lo rompio el implementer. En
- * verde un reporte no cuenta: los tests mandan.
+ * que pasaba tras la fase roja es una regresion: el veredicto es rojo aunque haya reporte, porque
+ * solo el implementer puede corregir produccion. En verde un reporte no cuenta: los tests mandan.
  */
 export function greenGate(
   run: TestRun,
@@ -50,12 +50,13 @@ export function greenGate(
   if (!run.complete || run.cases.length === 0) return { kind: 'incomplete' }
   const failing = failingOf(run)
   if (failing.length === 0) return { kind: 'passed' }
+  const untouched = options.changed === undefined ? [] : untouchedRed(run, options.changed)
+  const before = options.redAfterRedPhase === undefined ? null : new Set(options.redAfterRedPhase)
+  const regressions = before === null ? [] : untouched.filter((each) => !before.has(caseIdentity(each)))
+  if (regressions.length > 0) return { kind: 'red', failing, regressions }
   if (options.report !== undefined && options.report !== null) return { kind: 'blocked', report: options.report, failing }
-  if (options.changed !== undefined && untouchedRed(run, options.changed).length === failing.length) {
-    const before = options.redAfterRedPhase === undefined ? null : new Set(options.redAfterRedPhase)
-    if (before === null || failing.every((each) => before.has(caseIdentity(each)))) return { kind: 'preexisting', failing }
-  }
-  return { kind: 'red', failing }
+  if (options.changed !== undefined && untouched.length === failing.length) return { kind: 'preexisting', failing }
+  return { kind: 'red', failing, regressions }
 }
 
 /** Rojos de archivos de test fuera de `changed`: tests que la corrida no toco. */

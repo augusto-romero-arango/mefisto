@@ -441,6 +441,27 @@ describe('regresiones del implementer en tests que la corrida no toco', () => {
     assert.deepEqual(corrections(run.gh), ['| Verde dirigido | 2 | implementer | corregido |'])
   })
 
+  const REPORTED_BREAK: GuionStep = {
+    files: { ...BREAK_HOJA.files, '.mefisto/pipeline/blockage-report.md': '## Bloqueo\n\nmedio.test.mts esta mal planteado: hipotesis del implementer\n' },
+    commit: 'implementar suma, romper hoja y culpar al test',
+  }
+
+  test('una regresion que el implementer reporta como bloqueo vuelve a el antes de la enmienda', async () => {
+    const run = await runTdd(newTddRepo(), [TEST_WRITER, REPORTED_BREAK, FIX_HOJA, REVIEWER])
+    assert.equal(run.code, 0, run.out + run.err)
+    assert.deepEqual(run.agents, ['mefisto-test-writer', 'mefisto-implementer', 'mefisto-implementer', 'mefisto-reviewer'])
+    assert.match(run.prompts[2] ?? '', /no toco y pasaban tras la fase roja:\n- \.claude\/scripts\/tests\/medio\.test\.mts :: medio es dos/)
+    assert.deepEqual(corrections(run.gh), ['| Verde dirigido | 2 | implementer | corregido |'])
+  })
+
+  test('si persiste, el reporte del implementer se conserva para la enmienda', async () => {
+    const run = await runTdd(newTddRepo(), [TEST_WRITER, REPORTED_BREAK, {}, {}, FIX_HOJA])
+    assert.equal(run.code, 0, run.out + run.err)
+    assert.deepEqual(run.agents, ['mefisto-test-writer', 'mefisto-implementer', 'mefisto-implementer', 'mefisto-test-writer', 'mefisto-reviewer'])
+    assert.match(run.prompts[3] ?? '', /ENMIENDA DEL ROJO[\s\S]*hipotesis del implementer/)
+    assert.match(prBody(run.gh), /^- Bloqueo \(stage 2\): el implementer reporto un bloqueo con 1 tests en rojo; sigue al reviewer/m)
+  })
+
   test('el test-writer recibe los tests existentes que alcanzan los modulos que nombra el issue', async () => {
     const gh = fakeGh({ issue: { number: 42, title: 'Cambiar hoja', body: `## Impacto en archivos\n\n- \`${HOJA}\`\n- src/internal/scripts/lib/no-existe.mts\n`, state: 'OPEN' } })
     const run = await runTdd(newTddRepo(), [{ status: 'failed' }], { gh })

@@ -344,14 +344,21 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
     const verdict = greenGate(run, { report: readOrNull(join(ctx.worktree, BLOCKAGE_REPORT)), changed, redAfterRedPhase: redAfterRedPhase(ctx) })
     if (verdict.kind === 'passed') return { kind: 'passed', line: `Verde dirigido (stage ${stage}): ${run.cases.length} tests en ${files.length} archivos (${seconds(ctx, started)} s)` }
     if (verdict.kind === 'incomplete') return { kind: 'red', failing: [], evidence: `La corrida del verde dirigido no termino.\n${tail(run.output)}` }
-    if (verdict.kind === 'red') return { kind: 'red', failing: verdict.failing, evidence: `Tests en rojo en el verde dirigido:\n${caseBullets(verdict.failing)}` }
+    if (verdict.kind === 'red') {
+      const regressions =
+        verdict.regressions.length === 0
+          ? ''
+          : `\n\n${verdict.regressions.length} de ellos son de archivos de test que la corrida no toco y pasaban tras la fase roja:\n${caseBullets(verdict.regressions)}\nO tu cambio los rompio, y corriges la produccion; o afirman lo que el issue cambia, y lo dejas en ${BLOCKAGE_REPORT} con esa evidencia: el pipeline lo pasa entonces a la enmienda del rojo.`
+      return { kind: 'red', failing: verdict.failing, evidence: `Tests en rojo en el verde dirigido:\n${caseBullets(verdict.failing)}${regressions}` }
+    }
     return { kind: 'blocked', failing: verdict.failing, cause: verdict.kind === 'preexisting' ? 'preexistentes' : 'reportado' }
   }
 
   /**
-   * Verde dirigido del stage 2 (MEF-ADR-0060 decision 3): un rojo sin reporte da un turno
-   * correctivo al implementer; un bloqueo, reportado o de tests preexistentes, va primero al
-   * test-writer (enmienda del rojo) y, si persiste, al reviewer.
+   * Verde dirigido del stage 2 (MEF-ADR-0060 decision 3): un rojo sin reporte, o una regresion en
+   * tests no tocados aunque el implementer la reporte, da un turno correctivo al implementer; un
+   * bloqueo, reportado o de tests preexistentes, va primero al test-writer (enmienda del rojo) y,
+   * si persiste, al reviewer.
    */
   const implementerGreen = async (ctx: StageContext, redHead: string): Promise<void> => {
     const reportFile = join(ctx.worktree, BLOCKAGE_REPORT)
@@ -363,8 +370,10 @@ export function createTddPipeline(overrides: Partial<TddGateDeps> = {}): Interna
         ctx.recordCorrection('verde', { gate: GATE_LABELS.verde ?? 'verde', stage: '2', role: 'implementer', result: state.kind === 'passed' ? 'corregido' : 'persiste' })
       }
       if (state.kind === 'red') {
-        writeFileSync(reportFile, unreportedBlockageReport(state.failing.map((each) => `- ${caseLine(each)}`)))
-        state = { kind: 'blocked', failing: state.failing, cause: 'sin-verde' }
+        // El reporte del implementer conserva su hipotesis; el del pipeline solo cubre su ausencia.
+        const reported = readOrNull(reportFile) !== null
+        if (!reported) writeFileSync(reportFile, unreportedBlockageReport(state.failing.map((each) => `- ${caseLine(each)}`)))
+        state = { kind: 'blocked', failing: state.failing, cause: reported ? 'reportado' : 'sin-verde' }
       }
     }
     if (state.kind === 'passed') {
