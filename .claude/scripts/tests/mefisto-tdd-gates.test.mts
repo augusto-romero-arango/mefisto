@@ -101,6 +101,18 @@ describe('greenGate: el verde dirigido', () => {
     assert.equal(greenGate(run, { changed, redAfterRedPhase: [`${G} :: heredado`, `${G} :: roto`] }).kind, 'preexisting')
   })
 
+  test('con reporte, una regresion en un test no tocado sigue siendo rojo para el implementer', () => {
+    const run = runOf([ok('a'), red('roto', 'assertion', G), red('nuevo', 'assertion')])
+    const verdict = greenGate(run, { report: '## Bloqueo\n', changed: [F], redAfterRedPhase: [] })
+    assert.equal(verdict.kind, 'red')
+    assert.deepEqual(verdict.kind === 'red' ? verdict.regressions.map((each) => each.name) : [], ['roto'])
+  })
+
+  test('con reporte y sin regresiones (rojos tocados o ya rojos tras la fase roja) es un bloqueo', () => {
+    const run = runOf([red('heredado', 'assertion', G), red('nuevo', 'assertion')])
+    assert.equal(greenGate(run, { report: 'x', changed: [F], redAfterRedPhase: [`${G} :: heredado`] }).kind, 'blocked')
+  })
+
   test('sin rutas cambiadas no se clasifica nada como preexistente', () => {
     assert.equal(greenGate(runOf([red('viejo', 'assertion', G)])).kind, 'red')
   })
